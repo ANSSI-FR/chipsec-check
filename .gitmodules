@@ -10,9 +10,6 @@
 [submodule "third-party/fwhunt-scan"]
 	path = third-party/fwhunt-scan
 	url = https://github.com/binarly-io/fwhunt-scan
-[submodule "third-party/Platbox"]
-	path = third-party/Platbox
-	url = https://github.com/IOActive/Platbox
 [submodule "third-party/chipsec"]
 	path = third-party/chipsec
 	url = https://github.com/chipsec/chipsec.git

@@ -35,13 +35,6 @@ else
     chipsec_util -v spi dump "${bios}/spibios_chipsec_v${biosversion}.bin" 
 fi
 
-# Enable only if the other methods don't work - SLOW
-if [[ "$FAST_MODE" -ne 1 ]]; then
-    insmod /usr/local/lib/kernetix_km.ko
-    printf "dump_spi %s/spibios_platbox_v%s.bin\nexit" "${bios}" "${biosversion}" | platbox_cli cli
-    rmmod kernetix_km
-fi
-
 for image in  "${bios}"/spibios_*.bin
 do
 	echo "*** fwhunt_scan_analyzer.py scan-firmware -d /usr/local/lib/fwhunt/rules ${image} ***" >> "${bios}/fwhunt.txt"

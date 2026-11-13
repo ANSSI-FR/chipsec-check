@@ -26,8 +26,6 @@ ln -s ../usr/share/zoneinfo/Europe/Paris /etc/localtime
 # We keep things simple here to avoid the additional manual step of enrolling a separate MOK
 # and setting up a shim with systemd-boot.
 $(find /usr/src/kernels -maxdepth 3 -name sign-file) sha256 /var/lib/sbctl/keys/db/db.{key,pem} $(find /usr/local -name "chipsec.ko")
-# Sign Platbox kernel module for the same reason
-$(find /usr/src/kernels -maxdepth 3 -name sign-file) sha256 /var/lib/sbctl/keys/db/db.{key,pem} $(find /usr/local -name "kernetix_km.ko")
 
 # Put Authenticated Updates in /efi/loader/keys so that it can be picked up by
 # systemd auto-enrollment (https://github.com/systemd/systemd/pull/20255)
