@@ -13,12 +13,6 @@
 [submodule "third-party/Platbox"]
 	path = third-party/Platbox
 	url = https://github.com/IOActive/Platbox
-[submodule "third-party/uefisettings"]
-	path = third-party/uefisettings
-	url = https://github.com/linuxboot/uefisettings
-[submodule "third-party/setup_var.efi"]
-	path = third-party/setup_var.efi
-	url = https://github.com/datasone/setup_var.efi
 [submodule "third-party/chipsec"]
 	path = third-party/chipsec
 	url = https://github.com/chipsec/chipsec.git

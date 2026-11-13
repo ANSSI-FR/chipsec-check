@@ -16,10 +16,6 @@ export GOCACHE
 PIP_CACHE_DIR="/var/cache/pip"
 export PIP_CACHE_DIR
 
-CARGO_HOME="/var/local/cargo"
-export CARGO_HOME
-source "${CARGO_HOME}/env"
-
 # Point chipsec to the image's kernel otherwise it will try to locate it based
 # on the host kernel version.
 KSRC=$(find /lib/modules -maxdepth 2 -name build)
@@ -83,12 +79,3 @@ cp bin/* "${DESTDIR}/usr/local/bin"
 umount vendor/
 popd
 
-## uefisettings
-pushd "${SRCDIR}/third-party/uefisettings"
-cargo install --path . --root "${DESTDIR}/usr/local"
-popd
-
-## setup_var.efi
-pushd "${SRCDIR}/third-party/setup_var.efi"
-cargo install --path . --root "${DESTDIR}/usr/local"
-popd

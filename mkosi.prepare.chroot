@@ -38,31 +38,3 @@ pushd "${SRCDIR}/third-party/converged-security-suite"
 go mod vendor -o "${GOPATH}/vendor/converged-security-suite"
 popd
 
-## Install Rust, Cargo and the required toolchains (x86 and uefi)
-
-CARGO_HOME="/var/local/cargo"
-export CARGO_HOME
-
-mkdir -p "$CARGO_HOME"
-
-rustup-init -y -t x86_64-unknown-uefi
-source "${CARGO_HOME}/env"
-
-## Vendor Rust dependencies
-
-cat > "${CARGO_HOME}/config.toml" << EOF
-[source.crates-io]
-replace-with = "vendored-sources"
-
-[source.vendored-sources]
-directory = "${CARGO_HOME}/vendor"
-EOF
-
-pushd "${SRCDIR}/third-party/uefisettings"
-cargo vendor --versioned-dirs --no-delete  "${CARGO_HOME}/vendor"
-popd
-
-pushd "${SRCDIR}/third-party/setup_var.efi"
-cargo vendor --versioned-dirs --no-delete "${CARGO_HOME}/vendor"
-popd
-
