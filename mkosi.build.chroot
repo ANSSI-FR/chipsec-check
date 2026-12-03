@@ -25,15 +25,6 @@ echo KSRC="$KSRC"
 git config --global user.name "Gabriel Kerneis"
 git config --global user.email "gabriel.kerneis@ssi.gouv.fr"
 
-## sbctl
-pushd "${SRCDIR}/third-party/sbctl"
-mkdir -p vendor
-mount --bind "${GOPATH}/vendor/sbctl" vendor
-make sbctl
-cp sbctl "${DESTDIR}/usr/local/bin"
-umount vendor
-popd
-
 ## fwhunt-scan
 pip install --no-build-isolation "${SRCDIR}/third-party/fwhunt-scan" --root "${DESTDIR}"
 mkdir -p "${DESTDIR}/usr/local/lib/fwhunt"

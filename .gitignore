@@ -1,3 +1,6 @@
 chipsec_check_*
-fedora-tools/
-tools/
+initrd*
+mkosi.key
+mkosi.crt
+mkosi.tools/*
+mkosi.tools.manifest

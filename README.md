@@ -49,7 +49,7 @@ See third-party/README.md for more tips working with submodules.
 
 ```bash
 # Generate Secure Boot keys - this is required only once
-./gen_keys.sh
+mkosi genkey
 # Build the image
 mkosi -i build
 # Test the image in qemu

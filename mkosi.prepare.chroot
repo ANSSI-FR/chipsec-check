@@ -30,10 +30,6 @@ export GOPROXY="https://proxy.golang.org"
 mkdir -p "$GOPATH"
 mkdir -p "$GOCACHE"
 
-pushd "${SRCDIR}/third-party/sbctl"
-go mod vendor -o "${GOPATH}/vendor/sbctl"
-popd
-
 pushd "${SRCDIR}/third-party/converged-security-suite"
 go mod vendor -o "${GOPATH}/vendor/converged-security-suite"
 popd

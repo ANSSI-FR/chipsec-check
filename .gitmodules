@@ -1,6 +1,3 @@
-[submodule "third-party/sbctl"]
-	path = third-party/sbctl
-	url = https://github.com/foxboron/sbctl.git
 [submodule "third-party/converged-security-suite"]
 	path = third-party/converged-security-suite
 	url = https://github.com/9elements/converged-security-suite
