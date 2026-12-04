@@ -89,8 +89,8 @@ TODO:
 
 - Sometimes, mkosi builds get in a confused state and it helps to restart from a clean state. If you want to erase every build artifact and restart from scratch (**including the Secure Boot keys**), run: `git clean -ffdx`.
 - To debug build issues: `mkosi -i --debug --debug-shell build`
-- Do not run `mkosi build` as root, it will probably break the build. If you try to build from within a container, you may need mkosi version >= 25 to build without `sudo` (version 24 and below rely on uid mapping that is hard to get right in this context).
+- Do not run `mkosi build` as root, it will probably break the build.
 
 From the chipsec-check live distribution:
-- To load a US QWERTY keyboard: `loadkeys us` (defaults to French)
-- To stop annoying kernel messages in the console: `dmesg -n 1`
+- To load a US QWERTY keyboard: `localectl set-keymap us`, or `loadkeys us` if using fbcon/recovery shell (defaults to French)
+- To stop annoying kernel messages in the console: `dmesg -D`
