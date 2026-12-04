@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""dbx-fill - append N KiB of dummy SHA-256 entries to dbx, verify, restore.
+
+Thin entry point; full usage text lives in dbx_fill.cli.__doc__.
+"""
+
+import sys
+
+from dbx_fill.cli import main
+
+if __name__ == '__main__':
+    sys.exit(main())

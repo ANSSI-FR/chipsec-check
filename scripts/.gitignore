@@ -3,3 +3,9 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 *.swp
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+

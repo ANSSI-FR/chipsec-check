@@ -1,11 +1,80 @@
-# UEFI Configuration Policy Analyzer
+# chipsec-check scripts
+
+This directory holds several self-contained tools sharing a single structure:
+`ls` lists the tools, each a thin executable entry point whose implementation
+lives in a package:
+
+```
+scripts/
+  fwsetup          # entry -> uefi_policy.cli.main()    (UEFI config policy analysis)
+  dbx-fill         # entry -> dbx_fill.cli.main()       (fill/verify/restore UEFI dbx)
+  uefi_policy/     # fwsetup implementation
+  uefi_vars/       # efivarfs access, ESL (de)serialization, signing
+  dbx_fill/        # dbx-fill implementation
+  policy.json      # sample policy database
+  DESIGN.md        # fwsetup design notes
+  tests/           # unittest discover -s tests
+```
+
+## Building and installing
+
+The suite is a standard Python package (`pyproject.toml`) with **no third-party
+Python dependencies** (stdlib only), but it shells out to external binaries
+(`sign-efi-sig-list` from efitools, `chattr` from e2fsprogs). Build and install
+from this directory:
+
+```
+python3 -m pip install .
+```
+
+This installs two console commands:
+
+- `fwsetup`  — the UEFI configuration policy analyzer
+- `dbx-fill` — fill/verify/restore the UEFI `dbx` (see below)
+
+The whole suite is also runnable straight from the checkout without installing
+(`./fwsetup …`, `./dbx-fill …`). The examples in this file assume `fwsetup` is
+on `PATH`; from the checkout, prefix with `./` (or `python3`).
+
+## Tests
+
+```
+python3 -m unittest discover -s tests -v
+```
+
+Run from this directory (`scripts/`), where the packages are importable from
+the checkout; no install is needed.
+
+## dbx-fill — UEFI dbx filler
+
+Appends dummy SHA-256 entries to the firmware Secure Boot revocation list
+(`dbx`), verifies the platform accepted them, then restores the original list.
+Use it to check the size of dbx updates the firmware is able to process. State
+and the original list are kept under `/var/lib/dbx-fill` (override with
+`$STATE`).
+
+```
+dbx-fill apply KB | verify | restore
+```
+
+- `apply KB` — append `KB` KiB worth of dummy hashes to `dbx`; the original
+  list is backed up first (never overwritten on repeated runs).
+- `verify` — check all dummy hashes are present in the firmware `dbx`.
+- `restore` — write the backed-up original list back and remove the state.
+
+Must run as **root on an EFI-booted machine** (efivarfs mounted rw). In user
+mode, export `KEY` and `CRT` (a KEK or PK pair) to sign the update; in setup
+mode the write is unsigned (the firmware does not verify). Runtime deps:
+`efitools` and `e2fsprogs`.
+
+## fwsetup — UEFI configuration policy analyzer
 
 Analyze a UEFI configuration dump against a policy database, report
 violations, and drive a manual review → merge workflow.
 
 Full design notes: see `DESIGN.md`.
 
-## Overview
+### Overview
 
 ```
 check         <dumpfile> --policy POLICY [--review REVIEW]
@@ -23,6 +92,42 @@ policy show   --policy POLICY [--show-wildcards last|inline|no]
    `wildcard: true`) for each option. A TUI is available to do this
    interactively `policy review`.
 3. `policy update` applies those decisions to the policy database.
+
+### Quick start
+
+Assumes `fwsetup` is on `PATH` (installed, or `./fwsetup` from the checkout).
+
+```
+# Dump the configuration (run on the target system)
+fwupdmgr get-bios-settings > bios-settings.json
+
+# Analyze against an existing policy
+fwsetup check bios-settings.json \
+    --policy policy.json --review review.json
+
+# Edit review.json: move values into "accept" / "reject",
+# or set "wildcard": true to accept any value for that option.
+# Either in a text editor, or using the TUI (see below):
+fwsetup policy review --review review.json
+
+# Apply the reviewed decisions to the policy.
+fwsetup policy update --review review.json --policy policy.json --backup
+
+# If the previous command shows unreviewed options, repeat the cycle or assume
+# they were left unreviewed on purpose because their value doesn't matter and
+# promote them to wildcard:
+fwsetup policy update --review review.json --policy policy.json --backup --wildcard-all
+
+# Pretty-print the policy (grouped values per option; wildcards last)
+fwsetup policy show --policy policy.json
+
+# Omit wildcard-only entries, or keep them inline, respectively:
+fwsetup policy show --policy policy.json --show-wildcards no
+fwsetup policy show --policy policy.json --show-wildcards inline
+
+# Also write the policy as JSON (ordered per --show-wildcards):
+fwsetup policy show --policy policy.json --json out.json
+```
 
 ### Reviewing interactively
 
@@ -51,41 +156,7 @@ repeated. Entries are merged; a given option key must appear in at most one
 source, otherwise loading fails with a conflict error. (`policy update` requires
 a single policy file, which it updates in place.)
 
-## Quick start
-
-```
-# Dump the configuration (run on the target system)
-fwupdmgr get-bios-settings > bios-settings.json
-
-# Analyze against an existing policy
-python3 fwsetup check bios-settings.json \
-    --policy policy.json --review review.json
-
-# Edit review.json: move values into "accept" / "reject",
-# or set "wildcard": true to accept any value for that option.
-# Either in a text editor, or using the TUI:
-python3 fwsetup policy review --review review.json
-
-# Apply the reviewed decisions to the policy.
-python3 fwsetup policy update --review review.json --policy policy.json --backup
-
-# If the previous command shows unreviewed options, repeat the cycle or assume
-# they were left unreviewed on purpose because their value doesn't matter and
-# promote them to wildcard:
-python3 fwsetup policy update --review review.json --policy policy.json --backup --wildcard-all
-
-# Pretty-print the policy (grouped values per option; wildcards last)
-fwsetup policy show --policy policy.json
-
-# Omit wildcard-only entries, or keep them inline, respectively:
-fwsetup policy show --policy policy.json --show-wildcards no
-fwsetup policy show --policy policy.json --show-wildcards inline
-
-# Also write the policy as JSON (ordered per --show-wildcards):
-fwsetup policy show --policy policy.json --json out.json
-```
-
-## Input formats
+### Input formats
 
 The analyzer can read three kinds of input (auto-detected, or force with
 `--format`):
@@ -109,7 +180,7 @@ All formats reconcile to the same policy keys: HP names options with `/` (e.g.
 compatibility (`Save!Restore GPT`); the parsers canonicalize that back to `/`
 so a single policy works across sources.
 
-## Policy database (`policy.json`)
+### Policy database (`policy.json`)
 
 A JSON object keyed by normalized option path (the Linux `/attributes/` class
 segment is stripped, so `hp-bioscfg/attributes/Secure Boot` is keyed
@@ -134,7 +205,7 @@ Rules:
 - Values in the dump not in either list are **unknown** → flagged for review.
 - An option absent from the policy entirely is **unknown** → flagged for review.
 
-## Evaluation statuses
+### Evaluation statuses
 
 - `OK`            — current value is explicitly accepted (or option is wildcard).
 - `VIOLATION`     — current value is explicitly rejected (or nothing is accepted).
@@ -147,7 +218,7 @@ Rules:
 An option can carry several statuses at once (e.g. `VIOLATION` + `UNKNOWN_VALUE`)
 when the current value is rejected while other values remain unreviewed.
 
-## Review workflow
+### Review workflow
 
 The review file mirrors the policy format: a `review` object keyed by option
 path, where each entry is an option dict with `accept`, `reject`, `wildcard`,
@@ -195,8 +266,3 @@ the common case.
 `policy update` creates new policy rows for options previously unknown, so accepting a
 value for a brand-new option bootstraps it into the policy.
 
-## Tests
-
-```
-python3 -m unittest discover -s tests -v
-```
