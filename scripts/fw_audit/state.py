@@ -1,0 +1,268 @@
+"""Audit root and state: host directory tree, manifest, progress, logs.
+
+Layout of one audit (root defaults to ``/srv``):
+
+``<root>/<vendor>/<model>/``        # model = <product>_<system-version>
+  hardware/                       # dmidecode dumps, lshw/lspci/lsusb, …
+  bios/                           # fwupd, keys, efivars, firmware-attributes, …
+  logs/                           # dump_system.txt-style run summaries
+  state/
+    manifest.json                 # machine identity snapshot (written at init)
+    current                       # next step to run ("done" when finished)
+    done/<step>                   # completion markers (timestamped)
+    log/<step>.log                # append-only per-step output
+
+Everything outside ``state/`` is collected *data*; everything inside is
+fwaudit housekeeping.  All subprocess access goes through ``State.run_cmd``
+so collected output lands in the step log (and optionally a data file).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Optional
+
+from . import __version__
+from .dmi import DmiInfo, read_dmi
+
+DEFAULT_ROOT = "/srv"
+ENV_ROOT = "FWAUDIT_ROOT"
+
+
+class AuditError(Exception):
+    """User-facing error: bad root, state mismatch, refused re-run, …"""
+
+
+class NotInitialized(AuditError):
+    """The audit was never initialized on this machine (run ``fwaudit init``)."""
+
+
+def resolve_root(flag: Optional[str] = None,
+                 env: Optional[dict] = None) -> Path:
+    """``--root`` flag beats ``$FWAUDIT_ROOT``, which beats ``/srv``."""
+    env = os.environ if env is None else env
+    value = flag or env.get(ENV_ROOT) or DEFAULT_ROOT
+    return Path(value).expanduser()
+
+
+def _timestamp() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+class State:
+    """Bind the output root to a specific host once machine identity is known.
+
+    Before any step runs, ``dmi``/``host_dir`` are unknown; ``collect-dmi``
+    resolves them via ``set_host`` / ``ensure_dirs``.  Subsequent commands
+    re-read dmidecode and re-derive the same path, verified against
+    ``state/manifest.json``.
+    """
+
+    def __init__(self, root: Path, dmi: Optional[DmiInfo] = None):
+        self.root = Path(root)
+        self._dmi = dmi
+        self.host_dir: Optional[Path] = None
+        self._note_buf: list = []  # terminal lines logged before paths exist
+
+    # -- machine identity -----------------------------------------------------
+
+    def get_dmi(self) -> DmiInfo:
+        """Return cached DmiInfo, reading it from dmidecode on first use."""
+        if self._dmi is None:
+            self._dmi = read_dmi()
+        return self._dmi
+
+    def set_host(self, dmi: DmiInfo) -> None:
+        self._dmi = dmi
+        self.host_dir = self.root / dmi.vendor_dir / dmi.model_dir
+
+    # -- paths ----------------------------------------------------------------
+
+    def _require_host(self) -> Path:
+        if self.host_dir is None:
+            raise AuditError(
+                "host directory unknown (audit not initialized on this "
+                "machine); run the init step first"
+            )
+        return self.host_dir
+
+    @property
+    def state_dir(self) -> Path:
+        return self._require_host() / "state"
+
+    @property
+    def log_dir(self) -> Path:
+        return self.state_dir / "log"
+
+    @property
+    def done_dir(self) -> Path:
+        return self.state_dir / "done"
+
+    @property
+    def hardware_dir(self) -> Path:
+        return self._require_host() / "hardware"
+
+    @property
+    def bios_dir(self) -> Path:
+        return self._require_host() / "bios"
+
+    @property
+    def logs_dir(self) -> Path:
+        return self._require_host() / "logs"
+
+    def ensure_dirs(self) -> None:
+        self._require_host()
+        for path in (self.host_dir, self.hardware_dir, self.bios_dir,
+                     self.logs_dir, self.log_dir, self.done_dir):
+            path.mkdir(parents=True, exist_ok=True)
+
+    # -- manifest -------------------------------------------------------------
+
+    @property
+    def manifest_path(self) -> Path:
+        return self.state_dir / "manifest.json"
+
+    def manifest_exists(self) -> bool:
+        return self.host_dir is not None and self.manifest_path.exists()
+
+    def load_manifest(self) -> dict:
+        if not self.manifest_exists():
+            raise NotInitialized("audit not initialized; run 'fwaudit init'")
+        try:
+            return json.loads(self.manifest_path.read_text())
+        except (OSError, ValueError) as exc:
+            raise AuditError("cannot read %s: %s" % (self.manifest_path, exc))
+
+    def save_manifest(self) -> None:
+        """Write (or refresh) the machine identity snapshot."""
+        if self.host_dir is None:
+            raise AuditError("host directory unknown; run the collect-dmi step")
+        existing = None
+        if self.manifest_path.exists():
+            try:
+                existing = json.loads(self.manifest_path.read_text())
+            except (OSError, ValueError):
+                existing = None
+        data = {
+            "fwaudit": __version__,
+            "root": str(self.root),
+            "host": "/".join((self.get_dmi().vendor_dir,
+                              self.get_dmi().model_dir)),
+            "dmi": self.get_dmi().to_dict(),
+            "created": (existing or {}).get("created") or _timestamp(),
+            "updated": _timestamp(),
+        }
+        tmp = self.manifest_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        tmp.replace(self.manifest_path)
+
+    def require_initialized(self) -> None:
+        """Bind the host dir from dmidecode and verify it matches the manifest."""
+        dmi = self.get_dmi()
+        self.set_host(dmi)
+        if not self.manifest_exists():
+            raise NotInitialized("audit not initialized; run 'fwaudit init'")
+        manifest = self.load_manifest()
+        if manifest.get("dmi") != dmi.to_dict():
+            raise AuditError(
+                "machine identity changed since init (manifest %r, current %r); "
+                "refusing to continue. Use --root for a separate machine, or "
+                "'fwaudit init --force' to repurpose this one."
+                % (manifest.get("dmi"), dmi.to_dict())
+            )
+
+    # -- progress -------------------------------------------------------------
+
+    @property
+    def current_path(self) -> Path:
+        return self.state_dir / "current"
+
+    def current(self) -> Optional[str]:
+        """Name of the next step to run, ``None`` when unset, ``"done"`` at the end."""
+        try:
+            text = self.current_path.read_text().strip()
+        except FileNotFoundError:
+            return None
+        return text or None
+
+    def set_current(self, name: str) -> None:
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.current_path.write_text(name + "\n")
+
+    def is_done(self, name: str) -> bool:
+        if self.host_dir is None:
+            return False  # nothing collected yet (uninitialized machine)
+        return (self.done_dir / name).exists()
+
+    def mark_done(self, name: str) -> None:
+        if self.host_dir is None:
+            raise AuditError("cannot record progress before initialization")
+        self.done_dir.mkdir(parents=True, exist_ok=True)
+        (self.done_dir / name).write_text("exit 0\n" + _timestamp() + "\n")
+
+    # -- logging --------------------------------------------------------------
+
+    def append_log(self, step: str, text: str) -> None:
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        with (self.log_dir / (step + ".log")).open("a", encoding="utf-8",
+                                                   errors="replace") as fh:
+            fh.write(text)
+
+    def run_cmd(self, step: str, argv,
+                to_file: Optional[Path] = None) -> int:
+        """Run ``argv`` appending stdout+stderr to ``state/log/<step>.log``.
+
+        ``to_file`` additionally stores the captured output (used for data
+        files such as ``hardware/dmidecode.txt``).  Returns the exit code.
+        """
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        with (self.log_dir / (step + ".log")).open("a", encoding="utf-8",
+                                                   errors="replace") as fh:
+            fh.write("$ " + " ".join(str(a) for a in argv) + "\n")
+            try:
+                proc = subprocess.run(argv, stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT, text=True,
+                                      errors="replace")
+            except FileNotFoundError as exc:
+                fh.write("command not found: %s\n" % exc)
+                return 127
+            fh.write(proc.stdout)
+            fh.write("\n")
+            if to_file is not None:
+                to_file.parent.mkdir(parents=True, exist_ok=True)
+                to_file.write_text(proc.stdout)
+            return proc.returncode
+
+    # -- ui -------------------------------------------------------------------
+
+    def note(self, msg: str) -> None:
+        """Terminal status lines go to stderr; stdout stays clean.
+
+        Every line is also appended, timestamped, to ``logs/fwaudit.log`` —
+        an append-only trace of exactly what the operator saw.  Before the
+        host directory exists (e.g. before ``collect-dmi`` runs) the lines
+        are buffered and flushed to the log once it does.
+        """
+        print(msg, file=sys.stderr)
+        if self.host_dir is None:
+            self._note_buf.append(msg)
+            return
+        self._flush_notes()
+        self._append_fwaudit_log(msg)
+
+    def _append_fwaudit_log(self, msg: str) -> None:
+        path = self.logs_dir / "fwaudit.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8", errors="replace") as fh:
+            fh.write("%s %s\n" % (_timestamp(), msg))
+
+    def _flush_notes(self) -> None:
+        for msg in self._note_buf:
+            self._append_fwaudit_log(msg)
+        self._note_buf.clear()

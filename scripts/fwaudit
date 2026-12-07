@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""fwaudit - multi-boot firmware audit - thin entry point.
+
+Full usage text lives in fw_audit.cli.__doc__.
+"""
+
+import sys
+
+from fw_audit.cli import main
+
+if __name__ == "__main__":
+    sys.exit(main())

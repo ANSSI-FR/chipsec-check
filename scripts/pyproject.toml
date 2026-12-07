@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "chipsec-check-scripts"
 version = "0.1.0"
-description = "UEFI security validation tools: fwsetup (configuration policy analyzer) and dbx-fill"
+description = "UEFI security validation tools: fwsetup (configuration policy analyzer), dbx-fill, and fwaudit (multi-boot firmware audit)"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "BSD-2-Clause" }
@@ -20,6 +20,7 @@ dependencies = []
 [project.scripts]
 fwsetup = "uefi_policy.cli:main"
 dbx-fill = "dbx_fill.cli:main"
+fwaudit = "fw_audit.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["uefi_policy*", "uefi_vars*", "dbx_fill*"]
+include = ["uefi_policy*", "uefi_vars*", "dbx_fill*", "fw_audit*"]

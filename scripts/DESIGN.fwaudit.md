@@ -1,0 +1,222 @@
+# fwaudit — Multi-boot Firmware Audit: Design and Decisions
+
+`fwaudit` replaces the `mkosi.extra/usr/local/bin/dump_system` and `dump_bios`
+shell scripts with a modular Python tool that runs a sequence of *steps*,
+some of which require a reboot, records progress and collected files under a
+configurable root directory, and reports analysis/errors per step.
+
+This document records the current scaffolding decisions.  It is the place to
+record design notes as steps get added.
+
+## 1. What exists today (scaffolding)
+
+- Two steps: `init` (scaffolding: identity, tree, manifest) and `collect-dmi`
+  (the raw dmidecode dumps), which run in that order.
+- CLI: `fwaudit init | status | next | run [STEP]`.
+- Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
+  defaulting to `/srv`.
+- Machine identity sampled from the kernel DMI tree (`/sys/class/dmi/id`);
+  host directory derived from it.
+- State machine: `state/current` (next step or `done`), `state/done/<step>`
+  markers, append-only `state/log/<step>.log`.
+- Collected data: `hardware/dmidecode.{bin,txt}`.
+
+## 2. Host directory (matches dump_system/dump_bios)
+
+```
+<root>/<vendor>/<model>/        # e.g. /srv/LENOVO/20UGS45F00_ThinkPad_X13_Gen_1
+  hardware/
+  bios/
+  logs/
+  state/
+```
+
+- `vendor`  = `system-manufacturer`, whitespace folded to `_`.
+- `model`   = `<system-product-name>_<system-version>` **system version**, not
+  the bios version (dump_system/dump_bios already did `<productname>_<systemversion>`;
+  e.g. product `20UGS45F00` + system version `ThinkPad X13 Gen 1`, while the
+  bios version `R1CET85W(1.54)` only appears in the manifest / logs).
+- `hardware/`, `bios/`, `logs/` are the pre-existing convention;
+  `state/` is new and holds fwaudit housekeeping.  Everything outside
+  `state/` is *by-products of the audit*; everything inside is *machine*.
+  Other tools reading `srv/` should ignore `state/`.
+
+Sanitization (`fw_audit/dmi.py::slug`): runs of whitespace and of
+`/`/`\` are collapsed to a single `_`, mirrors `tr " " _` in the dump scripts.
+A trailing-underscore-free result keeps the historical names identical
+(e.g. `ThinkPad_X13_Gen_1`), so a dump-script tree and an fwaudit tree can
+share the same `srv/` namespace without collision.
+
+## 3. State
+
+- `state/manifest.json` — snapshot of the machine identity (`dmi` dict of the
+  five identity strings: manufacturer, product, system-version, bios-version,
+  system-uuid), root, host path, `created`/`updated` timestamps, fwaudit
+  version.  Written by `init`, refreshed on `--force` re-runs (keeping
+  `created`).
+- `state/current` — name of the *next* step to run; `done` when the audit is
+  finished.  Missing = audit not started yet.
+- `state/done/<step>` — completion markers (timestamps).  `current` is the
+  operator-facing pointer; `done/` makes `status` accurate and gives rerun
+  guards.
+- `state/log/<step>.log` — append-only per-step output.  Each run appends a
+  `=== <timestamp> run|exit N ===` header/footer around the step's logged
+  output.
+- `logs/fwaudit.log` — append-only trace of *everything printed to the
+  terminal* (`State.note`): the per-step status lines, status/error output,
+  live from `init` on.  Lines are timestamped; lines emitted before the host
+  tree exists (e.g. the `init` banner) are buffered and flushed into the log
+  once the tree is created.  Terminal output is deliberately minimal ("silent"
+  logging choice): one status line per step on stderr, full output in the
+  step log, the trace mirrored into `logs/fwaudit.log`.
+
+### Identity guard
+
+`fwaudit status|next|run` re-read the DMI identity and re-derive the host
+directory, then compare the full `dmi` snapshot against the manifest.  A
+mismatch aborts with "machine identity changed".  `init --force` can
+repurpose an existing tree (but refuses if the manifest records a *different*
+machine, to avoid silently mixing two audits in one directory).
+
+The identity comes from `/sys/class/dmi/id/*` (the kernel's decode of the
+SMBIOS tables): `sys_vendor`, `product_name`, `product_version` (= DMI type-1
+"Version", **not** `product_family`), `bios_version`, `product_uuid`.  It is
+never read via dmidecode; only the `collect-dmi` *dumps* use dmidecode.
+`product_uuid` is root-only (mode 0400 on many systems), so fwaudit still
+needs root even though the other fields are world-readable.
+
+`system-uuid` is what makes this check meaningful: the host path only encodes
+vendor/product/system-version, so two physical units of the same model share
+a directory — the manifest tells them apart via their firmware UUID.  There
+is deliberately **no fallback** (neither an alternate field nor dmidecode):
+if the sysfs tree is absent or a required field is missing, `read_dmi()`
+fails and the audit does not start.  The UUID is normalized to lowercase
+(firmware case is unreliable).  `bios-version` also differs without changing
+the path, but on short-lived audits it is taken as constant.
+
+## 4. Steps
+
+A step is a function `func(state) -> int` (0 = success) registered through
+`@register(description=…, first=False, reboot_after=False)`:
+
+```python
+# fw_audit/steps/new_step.py
+from ..registry import register
+
+@register(description="one-line summary shown by status/next")
+def new_step(state: State) -> int:
+    rc = state.run_cmd("new-step", ["tool", "--flag"], ...)
+    ...
+    return rc
+```
+
+Adding a step = adding one module to `fw_audit/steps/` and importing it in
+`fw_audit/steps/__init__.py` (step modules use `from ..registry import
+register`; `fw_audit.steps` carries no re-exports).  The runner provides:
+
+- **Ordering**: registry insertion order, `first=True` steps (currently only
+  `init`) always first.
+- **Strictness**: only the *pending* step (`state/current`, or the first
+  step if uninitialized) can run; re-running a completed step or skipping
+  ahead needs `--force`.  Rationale: an audit must be reproducible and
+  deterministic; guessed order only sneaks in after the checklist.
+- **Advance**: on success, mark `done/<step>` and set `state/current` to the
+  next not-done step (or `done`).  On failure, leave the step pending and
+  point `state/current` at it so `next` retries the same step.
+- **Reboot points**: a step with `reboot_after=True` still completes, but
+  `run`/`next` stop afterwards and print a "reboot required" message; the
+  next invocation resumes at `state/current`.  No automatic reboot
+  detection; explicit operator action.
+- **Logging**: same append-only log per step; the runner writes the ``=== run
+  / exit ===`` delimiters for every step (the CLI resolves the host directory
+  before the runner runs, including for the init step).
+
+### The init steps
+
+`init` (the only `first=True` step) is the scaffolding step, a well-defined
+standalone function that future steps pattern-match on: it reads the DMI
+identity from `/sys/class/dmi/id`, computes the host path, ensures the tree
+and writes the manifest (with the partition: dumps happen later, so a failed
+dump cannot leave an "initialized" trail).  It is the only path to resolve
+the host directory — that is why `status`/`next`/`run` re-read the DMI
+identity instead of searching the tree.
+
+`collect-dmi` is the first *collection* step: it stores the raw dmidecode
+data (`dmidecode --dump-bin` and the full text dump) under
+`hardware/dmidecode.{bin,txt}`.  Splitting "where am I and what tree to use"
+from "collect the firmware's view of itself" keeps scaffolding out of the
+collection steps and lets each be re-run independently.
+
+## 5. CLI
+
+```
+fwaudit --root DIR init|status|next|run [STEP] [--force]
+```
+
+- `--root` accepted before or after the subcommand (`default=SUPPRESS` on the
+  subcommands to avoid the argparse parent-default shadowing bug).
+- `init` — run the `init` step (scaffolding); refuses if the audit is already
+  initialized on this machine unless `--force`.
+- `status` — one line per step with a done/pending marker, host, root.
+- `next` — run the single pending step; reports "audit complete" when done.
+- `run` — with `STEP`, run that step (strict/force rules from §4); without
+  `STEP`, repeatedly run pending steps until completion, a reboot point, or
+  the first error.
+
+Exit codes: 0 success, 1 error, 2 usage.  Diagnostics on stderr; stdout is
+reserved for data output (nothing prints there so far).
+
+## 6. File layout
+
+```
+scripts/
+  fwaudit           # thin entry point -> fw_audit.cli.main()  (./fwaudit ...)
+  fw_audit/
+    __init__.py     __version__
+    cli.py          argparse dispatch
+    dmi.py          DmiInfo, read_dmi, slug
+    state.py        State, root/dir resolution, manifest, logs, run_cmd
+    registry.py     Step, STEPS, register, run_step/run_pending/pending_step
+    steps/
+      __init__.py   imports step modules (registers them)
+      init.py       scaffolding step (identity, tree, manifest)
+      collect_dmi.py  dmidecode dumps
+  tests/
+    test_fwaudit.py       CLI + state machine (fake dmidecode on PATH)
+    test_fwaudit_dmi.py   slug / DmiInfo / read_dmi
+  DESIGN.fwaudit.md
+```
+
+The package name `fw_audit` differs from the tool name `fwaudit` so the
+`./fwaudit` wrapper (and the `fwaudit` console command after `pip install .`)
+can coexist with a directory called `fw_audit/` — same pattern as
+`fwsetup` → `uefi_policy`.
+
+## 7. Open decisions / notes
+
+1. **Tooling**: subprocess access goes through `State.run_cmd`, which appends
+   to the step log and can tee into a data file (`to_file=`) — dmidecode text
+   dump uses that.  Commands missing binaries return 127 and fail the step.
+2. **Manifest-based write guard**: all dumps happen before
+   `save_manifest()`, so a failed init leaves no "initialized" trail.
+3. **`logs/` vs `state/log/`**: `logs/fwaudit.log` now holds the terminal
+   trace; the historical `logs/` dir also held `dump_system.txt`-style *run
+   summaries*.  `state/log/` is append-only raw step output.  Decision pending
+   on whether per-step summary artifacts (e.g. `logs/<step>.txt` with a
+   checked-output summary) get recreated.
+4. **Step dependencies**: a step-dependency concept was drafted (`register(
+   requires=…)`) and removed as dead code.  Keep an eye out when
+   `collect-system-logs-before|after` lands: if the "after" step truly
+   depends on the "before" one, re-introduce a dependency mechanism with
+   enforcement rather than relying on sequence position alone.
+5. **Root split per vendor**: `--root` selects the *top* of the tree; when
+   collecting on several machines of different vendors a shared root carries
+   all of them, keyed by their identity — same as the dump scripts.
+6. **Analysis/error reporting** per step is the next milestone: steps should
+   return structured results (not just rc) so `status` and a future `report`
+   command can surface violations; placeholder in `Step` for a `result`
+   field.
+7. **Removed-for-now APIs**: `DmiInfo.from_dict` (manifest → `DmiInfo`) and
+   `Step.requires` are gone until a consumer exists.  A future `report`
+   command that loads `state/manifest.json` back into a `DmiInfo` is the
+   natural place to re-add `from_dict`.

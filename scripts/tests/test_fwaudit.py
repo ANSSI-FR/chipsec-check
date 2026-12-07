@@ -1,0 +1,372 @@
+"""End-to-end and state-machine tests for fwaudit.
+
+A fake ``dmidecode`` on PATH lets every test run without root or a real
+dmidecode: ``read_dmi`` and ``State.run_cmd`` pick it up through subprocess.
+"""
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import stat
+import tempfile
+import unittest
+
+from fw_audit import registry
+from fw_audit.cli import main as cli_main
+from fw_audit.state import State
+from fw_audit.dmi import DmiInfo
+
+FAKE_DMIDECODE = """#!/bin/sh
+case "$1" in
+  --dump-bin) echo "FAKE BINARY DMI" > "$2" ;;
+  *) echo "Fake SMBIOS text"; echo "manufacturer: LENOVO" ;;
+esac
+"""
+
+
+def run_cli(argv, root):
+    """Run the CLI against ``root``; returns (rc, stdout, stderr)."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = cli_main(argv + ["--root", str(root)])
+    return rc, out.getvalue(), err.getvalue()
+
+
+def _pop_env(name, old):
+    if old is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = old
+
+
+class FwauditTestCase(unittest.TestCase):
+    """Fake DMI: a fake sysfs tree ($FWAUDIT_DMI_SYSFS) for the identity and
+    a fake dmidecode on PATH for the collect-dmi dumps."""
+
+    @classmethod
+    def setUpClass(cls):
+        # identity source: /sys/class/dmi/id substitute
+        cls._dmi = tempfile.mkdtemp(prefix="fwaudit-dmi-")
+        cls.addClassCleanup(shutil.rmtree, cls._dmi)
+        for name, value in {
+            "sys_vendor": "LENOVO",
+            "product_name": "20UGS45F00",
+            "product_version": "ThinkPad X13 Gen 1",
+            "bios_version": "R1CET85W(1.54)",
+            "product_uuid": "8aaaa84c-3295-11b2-a85c-9edb9747a380",
+        }.items():
+            with open(os.path.join(cls._dmi, name), "w") as fh:
+                fh.write(value)
+        cls._old_dmi = os.environ.get("FWAUDIT_DMI_SYSFS")
+        os.environ["FWAUDIT_DMI_SYSFS"] = cls._dmi
+        cls.addClassCleanup(_pop_env, "FWAUDIT_DMI_SYSFS", cls._old_dmi)
+
+        # collect-dmi dumps (dmidecode --dump-bin / full text)
+        cls._bindir = tempfile.mkdtemp(prefix="fwaudit-bin-")
+        cls.addClassCleanup(shutil.rmtree, cls._bindir)
+        fake = os.path.join(cls._bindir, "dmidecode")
+        with open(fake, "w") as fh:
+            fh.write(FAKE_DMIDECODE)
+        os.chmod(fake, os.stat(fake).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        cls._old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = cls._bindir + os.pathsep + cls._old_path
+        cls.addClassCleanup(os.environ.__setitem__, "PATH", cls._old_path)
+
+    def setUp(self):
+        self._root = tempfile.mkdtemp(prefix="fwaudit-root-")
+        self.addCleanup(shutil.rmtree, self._root)
+
+    # -- helpers --------------------------------------------------------------
+
+    def dmi(self):
+        return DmiInfo("LENOVO", "20UGS45F00", "ThinkPad X13 Gen 1",
+                       "R1CET85W(1.54)", "8aaaa84c-3295-11b2-a85c-9edb9747a380")
+
+    def host_dir(self):
+        return os.path.join(self._root, "LENOVO", "20UGS45F00_ThinkPad_X13_Gen_1")
+
+    def manifest(self):
+        path = os.path.join(self.host_dir(), "state", "manifest.json")
+        if not os.path.exists(path):
+            return None
+        with open(path) as fh:
+            return json.load(fh)
+
+    def read_file(self, rel):
+        with open(os.path.join(self.host_dir(), rel)) as fh:
+            return fh.read()
+
+
+class CliEndToEndTest(FwauditTestCase):
+    def test_init_creates_scaffolding_and_manifest(self):
+        rc, out, err = run_cli(["init"], self._root)
+        self.assertEqual(rc, 0)
+        host = self.host_dir()
+        for rel in ("state/manifest.json", "state/current",
+                    "state/done/init", "state/log/init.log",
+                    "logs/fwaudit.log"):
+            self.assertTrue(os.path.exists(os.path.join(host, rel)), rel)
+        for rel in ("hardware", "bios", "logs", "state/log", "state/done"):
+            self.assertTrue(os.path.isdir(os.path.join(host, rel)), rel)
+        # init is pure scaffolding: the dumps belong to the next step
+        self.assertFalse(os.path.exists(os.path.join(host, "hardware/dmidecode.bin")))
+        self.assertFalse(os.path.exists(os.path.join(host, "hardware/dmidecode.txt")))
+        m = self.manifest()
+        self.assertEqual(m["dmi"]["manufacturer"], "LENOVO")
+        self.assertEqual(m["dmi"]["bios_version"], "R1CET85W(1.54)")
+        # system-uuid is part of the identity but NOT of the directory path
+        self.assertEqual(m["dmi"]["system_uuid"],
+                         "8aaaa84c-3295-11b2-a85c-9edb9747a380")
+        self.assertNotIn("8aaaa84c", self.host_dir())
+        # collect-dmi is now the pending step
+        self.assertEqual(self.read_file("state/current").strip(), "collect-dmi")
+        # logs/fwaudit.log is an append-only trace of the terminal output,
+        # including the pre-init lines buffered before the tree existed.
+        term = self.read_file("logs/fwaudit.log")
+        self.assertIn("[fwaudit] init: collect machine identity", term)
+        self.assertIn("[fwaudit] init: OK", term)
+        # the runner writes exactly one delimiter header per run
+        step_log = self.read_file("state/log/init.log")
+        self.assertEqual(step_log.count("run init ==="), 1)
+        self.assertEqual(step_log.count("exit 0 ==="), 1)
+
+    def test_run_collects_dmi_dumps(self):
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("audit complete", err)
+        host = self.host_dir()
+        self.assertIn("FAKE BINARY DMI", self.read_file("hardware/dmidecode.bin"))
+        self.assertIn("SMBIOS", self.read_file("hardware/dmidecode.txt"))
+        self.assertEqual(self.read_file("state/current").strip(), "done")
+        self.assertTrue(os.path.exists(os.path.join(host, "state/done/init")))
+        self.assertTrue(os.path.exists(os.path.join(host, "state/done/collect-dmi")))
+        # each step logged exactly one delimiter pair
+        for rel, header in (("state/log/init.log", "run init ==="),
+                            ("state/log/collect-dmi.log", "run collect-dmi ===")):
+            log = self.read_file(rel)
+            self.assertEqual(log.count(header), 1, rel)
+            self.assertEqual(log.count("exit 0 ==="), 1, rel)
+
+    def test_fwaudit_log_is_append_only(self):
+        run_cli(["init"], self._root)
+        run_cli(["status"], self._root)
+        run_cli(["status"], self._root)
+        term = self.read_file("logs/fwaudit.log")
+        self.assertIn("host:    LENOVO", term)
+        self.assertEqual(term.count("init: OK"), 1)             # one init only
+        self.assertEqual(term.count("host:    LENOVO"), 2)      # one per status
+
+    def test_run_without_args_from_fresh_root(self):
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("audit complete", err)
+        self.assertTrue(
+            os.path.exists(os.path.join(self.host_dir(), "state", "manifest.json"))
+        )
+
+    def test_status_before_and_after_init(self):
+        rc, out, err = run_cli(["status"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("not initialized", err)
+
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["status"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("LENOVO / 20UGS45F00_ThinkPad_X13_Gen_1", err)
+        self.assertIn("done:    init", err)
+        self.assertIn("current: collect-dmi", err)
+
+    def test_reinit_refused_then_forced(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["init"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("already initialized", err)
+        rc, out, err = run_cli(["init", "--force"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("# re-initializing (--force)",
+                      self.read_file("state/log/init.log"))
+
+    def test_run_unknown_step(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "nope"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("unknown step", err)
+
+    def test_machine_identity_change_detected(self):
+        run_cli(["init"], self._root)
+        path = os.path.join(self.host_dir(), "state", "manifest.json")
+        with open(path) as fh:
+            data = json.load(fh)
+        data["dmi"]["manufacturer"] = "DELL"
+        with open(path, "w") as fh:
+            json.dump(data, fh)
+        rc, out, err = run_cli(["status"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("machine identity changed", err)
+
+    def test_another_unit_of_same_model_detected(self):
+        # Paths are keyed by manufacturer/product/version; two physical units
+        # of the same model share it, so only system-uuid tells them apart.
+        run_cli(["init"], self._root)
+        path = os.path.join(self.host_dir(), "state", "manifest.json")
+        with open(path) as fh:
+            data = json.load(fh)
+        data["dmi"]["system_uuid"] = "99999999-1111-2222-3333-444444444444"
+        with open(path, "w") as fh:
+            json.dump(data, fh)
+        rc, out, err = run_cli(["status"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("machine identity changed", err)
+
+    def test_fwaudit_root_env_var(self):
+        # --root must beat $FWAUDIT_ROOT
+        rc, out, err = run_cli(["init"], self._root)
+        self.assertEqual(rc, 0)
+        other = tempfile.mkdtemp(prefix="fwaudit-root-")
+        self.addCleanup(shutil.rmtree, other)
+        os.environ["FWAUDIT_ROOT"] = other
+        try:
+            rc, out, err = run_cli(["status"], self._root)
+            self.assertEqual(rc, 0)
+            self.assertIn("root:    %s" % self._root, err)  # --root, not env
+        finally:
+            os.environ.pop("FWAUDIT_ROOT", None)
+
+
+class StateMachineTest(FwauditTestCase):
+    """Register temporary steps to exercise reboot/strictness logic."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._steps = []
+
+        @registry.register(description="plain test step")
+        def test_a(state):
+            return 0
+
+        @registry.register(description="test step asking for a reboot",
+                           reboot_after=True)
+        def test_b(state):
+            return 0
+
+        @registry.register(description="step after the reboot point")
+        def test_c(state):
+            return 0
+
+        cls._steps = ["test-a", "test-b", "test-c"]
+
+    @classmethod
+    def tearDownClass(cls):
+        for name in cls._steps:
+            registry.STEPS.pop(name, None)
+        super().tearDownClass()
+
+    def setUp(self):
+        super().setUp()
+        run_cli(["init"], self._root)      # scaffolding
+        run_cli(["next"], self._root)      # collect-dmi, now pending = test-a
+
+    def state(self):
+        st = State(self._root, self.dmi())
+        st.set_host(self.dmi())
+        st.ensure_dirs()
+        return st
+
+    def test_run_all_stops_at_reboot_step(self):
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        st = self.state()
+        self.assertIn("reboot required", err)
+        self.assertTrue(st.is_done("test-a"))
+        self.assertTrue(st.is_done("test-b"))
+        self.assertFalse(st.is_done("test-c"))   # stopped before it
+        self.assertEqual(st.current(), "test-c") # resume point recorded
+        # resuming after reboot finishes the audit
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertTrue(self.state().is_done("test-c"))
+        self.assertIn("audit complete", err)
+
+    def test_refuses_out_of_order_run(self):
+        st = self.state()
+        self.assertEqual(st.current(), "test-a")
+        rc, out, err = run_cli(["run", "test-c"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("pending step is 'test-a'", err)
+
+    def test_force_runs_step_out_of_order(self):
+        rc, out, err = run_cli(["run", "test-c", "--force"], self._root)
+        self.assertEqual(rc, 0)
+        st = self.state()
+        self.assertTrue(st.is_done("test-c"))
+        self.assertFalse(st.is_done("test-b"))
+        # test-a is still pending: advancing stops at the missing link
+        self.assertEqual(st.current(), "test-a")
+
+    def test_running_a_failing_step_keeps_it_pending(self):
+        calls = []
+
+        @registry.register(description="always failing")
+        def test_fail(state):
+            calls.append(1)
+            return 7
+
+        self.addCleanup(registry.STEPS.pop, "test-fail", None)
+        rc, out, err = run_cli(["run", "test-fail", "--force"], self._root)
+        self.assertEqual(rc, 7)
+        st = self.state()
+        self.assertFalse(st.is_done("test-fail"))
+        self.assertEqual(st.current(), "test-fail")  # retryable
+
+
+class StateUnitTest(unittest.TestCase):
+    def setUp(self):
+        self._root = tempfile.mkdtemp(prefix="fwaudit-unit-")
+        self.addCleanup(shutil.rmtree, self._root)
+        self.dmi = DmiInfo("M", "P", "V", "B", "UUUUUUUU-0000-0000-0000-000000000000")
+
+    def _state(self, host=True):
+        st = State(self._root)
+        if host:
+            st.set_host(self.dmi)
+            st.ensure_dirs()
+        return st
+
+    def test_run_cmd_appends_to_log_and_writes_file(self):
+        st = self._state()
+        rc = st.run_cmd("probe", ["sh", "-c", "echo hi; echo err >&2"],
+                        to_file=st.hardware_dir / "probe.txt")
+        self.assertEqual(rc, 0)
+        log = (st.log_dir / "probe.log").read_text()
+        self.assertIn("$ sh -c", log)
+        self.assertIn("hi", log)
+        self.assertIn("err", log)
+        self.assertEqual((st.hardware_dir / "probe.txt").read_text(), "hi\nerr\n")
+        # append-only: a second run adds another block
+        st.run_cmd("probe", ["sh", "-c", "echo again"])
+        lines = [ln for ln in (st.log_dir / "probe.log").read_text().splitlines()
+                 if ln.strip() == "again"]
+        self.assertEqual(len(lines), 1)  # nothing overwritten
+        self.assertEqual(log.count("=== "), 0)  # headers are the runner's job
+
+    def test_run_cmd_missing_command(self):
+        st = self._state()
+        rc = st.run_cmd("probe", ["no-such-binary-xyz"])
+        self.assertEqual(rc, 127)
+        self.assertIn("command not found",
+                      (st.log_dir / "probe.log").read_text())
+
+    def test_append_log_requires_host(self):
+        from fw_audit.state import AuditError
+
+        st = State(self._root)
+        self.assertFalse(st.is_done("x"))
+        with self.assertRaises(AuditError):
+            st.append_log("x", "text")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -8,11 +8,14 @@ lives in a package:
 scripts/
   fwsetup          # entry -> uefi_policy.cli.main()    (UEFI config policy analysis)
   dbx-fill         # entry -> dbx_fill.cli.main()       (fill/verify/restore UEFI dbx)
+  fwaudit          # entry -> fw_audit.cli.main()       (multi-boot firmware audit)
   uefi_policy/     # fwsetup implementation
   uefi_vars/       # efivarfs access, ESL (de)serialization, signing
   dbx_fill/        # dbx-fill implementation
+  fw_audit/        # fwaudit implementation, including fw_audit/steps/
   policy.json      # sample policy database
   DESIGN.md        # fwsetup design notes
+  DESIGN.fwaudit.md  # fwaudit design notes
   tests/           # unittest discover -s tests
 ```
 
@@ -27,14 +30,16 @@ from this directory:
 python3 -m pip install .
 ```
 
-This installs two console commands:
+This installs three console commands:
 
 - `fwsetup`  — the UEFI configuration policy analyzer
 - `dbx-fill` — fill/verify/restore the UEFI `dbx` (see below)
+- `fwaudit`  — multi-boot firmware audit (see below)
 
 The whole suite is also runnable straight from the checkout without installing
-(`./fwsetup …`, `./dbx-fill …`). The examples in this file assume `fwsetup` is
-on `PATH`; from the checkout, prefix with `./` (or `python3`).
+(`./fwsetup …`, `./dbx-fill …`, `./fwaudit …`). The examples in this file
+assume `fwsetup` is on `PATH`; from the checkout, prefix with `./` (or
+`python3`).
 
 ## Tests
 
@@ -44,6 +49,62 @@ python3 -m unittest discover -s tests -v
 
 Run from this directory (`scripts/`), where the packages are importable from
 the checkout; no install is needed.
+
+## fwaudit — multi-boot firmware audit
+
+A sequence of steps (some requiring a reboot between them) that collect
+hardware/firmware data and results for analysis and error reporting.
+Still mostly scaffolding: today the `init` step (system identity, layout,
+manifest) and the `collect-dmi` step (raw dmidecode dumps) exist.
+
+Full design notes: see `DESIGN.fwaudit.md`.
+
+```
+fwaudit init              # scaffolding: machine identity, layout, manifest
+fwaudit status            # show where the audit stands on this machine
+fwaudit next              # run the next pending step
+fwaudit run [STEP]        # run STEP; without an argument, run all pending
+                          # steps until a reboot point or an error is reached
+```
+
+The output root defaults to `/srv` and can be overridden with the
+`FWAUDIT_ROOT` env var or `--root` (`fwaudit --root DIR init` or
+`fwaudit init --root DIR`). The host directory is
+`<root>/<system-manufacturer>/<system-product-name>_<system-version>` —
+note the **system version**, not the bios version (e.g.
+`LENOVO/20UGS45F00_ThinkPad_X13_Gen_1`). The identity is read from the kernel
+DMI tree (`/sys/class/dmi/id`: `sys_vendor`, `product_name`,
+`product_version`, `bios_version`, `product_uuid` — the same fields
+`dmidecode --string` would report for `system-manufacturer`,
+`system-product-name`, `system-version`, `bios-version`, `system-uuid`); the
+collected *dumps* still come from dmidecode. With:
+
+```
+<root>/<manufacturer>/<product>_<system-version>/
+  hardware/                 # dmidecode dumps, lshw/lspci/lsusb, …
+  bios/                     # fwupd, keys, efivars, firmware-attributes, …
+  logs/
+    fwaudit.log             # append-only trace of everything printed to the terminal
+  state/
+    manifest.json           # machine identity snapshot incl. system-uuid (written at init)
+    current                 # next step to run ("done" when finished)
+    done/<step>             # completion markers
+    log/<step>.log          # append-only per-step output
+```
+
+Each step is a registered function; adding one is to drop a module into
+`fw_audit/steps/` that decorates its function with `@register(...)` (declare
+`first=True` for steps that must run before all others, and
+`reboot_after=True` to stop the run and require a reboot before continuing).
+The runner only executes the pending step (see `status`/`current`),
+re-runs require `--force`, and per-step output is appended under
+`state/log/<step>.log` while collected files land in `hardware/`, `bios/`, …
+The terminal is deliberately quiet: one status line per step on stderr, all of
+it mirrored (timestamped) to `logs/fwaudit.log`.
+
+Must be run as root — `dmidecode` reads `/dev/mem` for the dumps, and the
+identity's `product_uuid` (`/sys/class/dmi/id/product_uuid`) is root-only
+(mode 0400).
 
 ## dbx-fill — UEFI dbx filler
 
