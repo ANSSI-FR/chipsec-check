@@ -25,6 +25,10 @@ echo KSRC="$KSRC"
 git config --global user.name "Gabriel Kerneis"
 git config --global user.email "gabriel.kerneis@ssi.gouv.fr"
 
+## Install chipsec-check scripts
+
+pip install --no-build-isolation "${SRCDIR}/scripts" --root "${DESTDIR}"
+
 ## fwhunt-scan
 pip install --no-build-isolation "${SRCDIR}/third-party/fwhunt-scan" --root "${DESTDIR}"
 mkdir -p "${DESTDIR}/usr/local/lib/fwhunt"
