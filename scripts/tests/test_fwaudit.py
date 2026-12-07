@@ -25,6 +25,19 @@ case "$1" in
 esac
 """
 
+FAKE_DMESG = """#!/bin/sh
+echo "FAKE DMESG"
+"""
+
+FAKE_JOURNALCTL = """#!/bin/sh
+case "$1" in
+  -b) echo "FAKE JOURNAL BOOT $2" ;;
+  --list-boots) echo "FAKE BOOTS LIST" ;;
+  --since) echo "FAKE JOURNAL SINCE $2" ;;
+  *) echo "FAKE JOURNAL" ;;
+esac
+"""
+
 
 def run_cli(argv, root):
     """Run the CLI against ``root``; returns (rc, stdout, stderr)."""
@@ -66,10 +79,14 @@ class FwauditTestCase(unittest.TestCase):
         # collect-dmi dumps (dmidecode --dump-bin / full text)
         cls._bindir = tempfile.mkdtemp(prefix="fwaudit-bin-")
         cls.addClassCleanup(shutil.rmtree, cls._bindir)
-        fake = os.path.join(cls._bindir, "dmidecode")
-        with open(fake, "w") as fh:
-            fh.write(FAKE_DMIDECODE)
-        os.chmod(fake, os.stat(fake).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        for name, code in (("dmidecode", FAKE_DMIDECODE),
+                           ("dmesg", FAKE_DMESG),
+                           ("journalctl", FAKE_JOURNALCTL)):
+            fake = os.path.join(cls._bindir, name)
+            with open(fake, "w") as fh:
+                fh.write(code)
+            os.chmod(fake, os.stat(fake).st_mode
+                     | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         cls._old_path = os.environ.get("PATH", "")
         os.environ["PATH"] = cls._bindir + os.pathsep + cls._old_path
         cls.addClassCleanup(os.environ.__setitem__, "PATH", cls._old_path)
@@ -120,8 +137,9 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(m["dmi"]["system_uuid"],
                          "8aaaa84c-3295-11b2-a85c-9edb9747a380")
         self.assertNotIn("8aaaa84c", self.host_dir())
-        # collect-dmi is now the pending step
-        self.assertEqual(self.read_file("state/current").strip(), "collect-dmi")
+        # collect-system-logs-before is now the pending step (right after init)
+        self.assertEqual(self.read_file("state/current").strip(),
+                         "collect-system-logs-before")
         # logs/fwaudit.log is an append-only trace of the terminal output,
         # including the pre-init lines buffered before the tree existed.
         term = self.read_file("logs/fwaudit.log")
@@ -143,11 +161,39 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertTrue(os.path.exists(os.path.join(host, "state/done/init")))
         self.assertTrue(os.path.exists(os.path.join(host, "state/done/collect-dmi")))
         # each step logged exactly one delimiter pair
-        for rel, header in (("state/log/init.log", "run init ==="),
-                            ("state/log/collect-dmi.log", "run collect-dmi ===")):
-            log = self.read_file(rel)
-            self.assertEqual(log.count(header), 1, rel)
-            self.assertEqual(log.count("exit 0 ==="), 1, rel)
+        for name in ("init", "collect-system-logs-before", "collect-dmi",
+                     "collect-system-logs-after"):
+            log = self.read_file("state/log/%s.log" % name)
+            self.assertEqual(log.count("run %s ===" % name), 1, name)
+            self.assertEqual(log.count("exit 0 ==="), 1, name)
+
+    def test_run_collects_system_logs(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        # before/after: each snapshot's dmesg + current-boot journal
+        self.assertEqual(self.read_file("logs/dmesg-before.txt"), "FAKE DMESG\n")
+        self.assertEqual(self.read_file("logs/journal-before.txt"), "FAKE JOURNAL BOOT 0\n")
+        self.assertEqual(self.read_file("logs/dmesg-after.txt"), "FAKE DMESG\n")
+        self.assertEqual(self.read_file("logs/journal-after.txt"), "FAKE JOURNAL BOOT 0\n")
+        # after: boot index + the whole audit window since the before step
+        self.assertEqual(self.read_file("logs/journal-boots.txt"), "FAKE BOOTS LIST\n")
+        audit = self.read_file("logs/journal-audit.txt")
+        self.assertIn("FAKE JOURNAL SINCE", audit)
+        marker = json.loads(self.read_file("state/system-logs.json"))
+        self.assertIn(marker["before"], audit)   # window bounded by the -before step
+        self.assertEqual(self.read_file("state/current").strip(), "done")
+
+    def test_after_without_before_skips_audit_window(self):
+        # --force lets the -after step run alone (no marker yet, no audit window)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "collect-system-logs-after", "--force"],
+                               self._root)
+        self.assertEqual(rc, 0)
+        host = self.host_dir()
+        self.assertTrue(os.path.exists(os.path.join(host, "logs", "journal-after.txt")))
+        self.assertFalse(os.path.exists(os.path.join(host, "logs", "journal-audit.txt")))
+        self.assertFalse(os.path.exists(os.path.join(host, "state", "system-logs.json")))
 
     def test_fwaudit_log_is_append_only(self):
         run_cli(["init"], self._root)
@@ -176,7 +222,7 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(rc, 0)
         self.assertIn("LENOVO / 20UGS45F00_ThinkPad_X13_Gen_1", err)
         self.assertIn("done:    init", err)
-        self.assertIn("current: collect-dmi", err)
+        self.assertIn("current: collect-system-logs-before", err)
 
     def test_reinit_refused_then_forced(self):
         run_cli(["init"], self._root)
@@ -267,7 +313,13 @@ class StateMachineTest(FwauditTestCase):
     def setUp(self):
         super().setUp()
         run_cli(["init"], self._root)      # scaffolding
-        run_cli(["next"], self._root)      # collect-dmi, now pending = test-a
+        # advance through the real steps (collect-system-logs-before, collect-dmi,
+        # collect-system-logs-after) until the first test-only step is pending
+        st = self.state()
+        while st.current() != "test-a":
+            rc, out, err = run_cli(["next"], self._root)
+            self.assertEqual(rc, 0, err)
+            st = self.state()
 
     def state(self):
         st = State(self._root, self.dmi())

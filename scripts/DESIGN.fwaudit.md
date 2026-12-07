@@ -10,8 +10,10 @@ record design notes as steps get added.
 
 ## 1. What exists today (scaffolding)
 
-- Two steps: `init` (scaffolding: identity, tree, manifest) and `collect-dmi`
-  (the raw dmidecode dumps), which run in that order.
+- Four steps, running in order: `init` (scaffolding: identity, tree,
+  manifest), `collect-system-logs-before` (system state at audit start),
+  `collect-dmi` (the raw dmidecode dumps), and `collect-system-logs-after`
+  (system state at audit end, incl. every boot of the audit).
 - CLI: `fwaudit init | status | next | run [STEP]`.
 - Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
   defaulting to `/srv`.
@@ -19,7 +21,9 @@ record design notes as steps get added.
   host directory derived from it.
 - State machine: `state/current` (next step or `done`), `state/done/<step>`
   markers, append-only `state/log/<step>.log`.
-- Collected data: `hardware/dmidecode.{bin,txt}`.
+- Collected data: `hardware/dmidecode.{bin,txt}`, and under `logs/` the
+  `dmesg-before/after.txt` + `journal-before/after.txt` snapshots plus the
+  `journal-audit.txt` window.
 
 ## 2. Host directory (matches dump_system/dump_bios)
 
@@ -147,6 +151,38 @@ data (`dmidecode --dump-bin` and the full text dump) under
 from "collect the firmware's view of itself" keeps scaffolding out of the
 collection steps and lets each be re-run independently.
 
+### The system-logs steps (multi-boot)
+
+The audit brackets the whole collection with two system-state snapshots that
+mirror the historical `dmesg > logs/dmesg.txt` / `journalctl -b 0 >
+logs/journal.txt` calls of dump_system:
+
+```
+logs/dmesg-before.txt, logs/journal-before.txt    (collect-system-logs-before)
+logs/dmesg-after.txt,  logs/journal-after.txt     (collect-system-logs-after)
+```
+
+- `collect-system-logs-before` runs right after `init`: it dumps `dmesg`
+  and the *current* boot's journal (`journalctl -b 0`), i.e. the machine as
+  it was before the audit poked at the firmware, and records the audit start
+  in `state/system-logs.json`.
+- `collect-system-logs-after` is the *last* step: it takes the same
+  current-boot snapshots at the end, then dumps `journalctl --list-boots`
+  (boot index) and the whole audit window — `journalctl --since=<start>`,
+  the timestamp `-before` recorded — into `logs/journal-audit.txt`.
+
+**Reboots**: an audit may span an unknown number of reboots between two
+steps, and the runner model has a fixed, ordered step list — wrapping every
+reboot-prone step with a before/after log pair would make the checklist
+depend on collected data.  Instead the journal is the source of truth:
+journald keeps every boot (persistent storage, the default for disk
+installs), and the `--since=<before>` window in `-after` captures them all in
+one file.  With a volatile journal the before/after current-boot snapshots
+still bracket the audit even though the intermediate boots are lost.
+The `-after` step tolerates a missing marker (e.g. run alone with `--force`):
+it then skips the audit-window file and still collects the current-boot
+snapshots and boot index.
+
 ## 5. CLI
 
 ```
@@ -178,9 +214,12 @@ scripts/
     state.py        State, root/dir resolution, manifest, logs, run_cmd
     registry.py     Step, STEPS, register, run_step/run_pending/pending_step
     steps/
-      __init__.py   imports step modules (registers them)
+      __init__.py   imports step modules in run order (registers them)
       init.py       scaffolding step (identity, tree, manifest)
+      collect_system_logs_before.py  audit-start dmesg/journal snapshot
       collect_dmi.py  dmidecode dumps
+      _system_logs.py  shared before/after logic (not a step)
+      collect_system_logs_after.py  audit-end snapshot + journal window
   tests/
     test_fwaudit.py       CLI + state machine (fake dmidecode on PATH)
     test_fwaudit_dmi.py   slug / DmiInfo / read_dmi
@@ -199,16 +238,18 @@ can coexist with a directory called `fw_audit/` — same pattern as
    dump uses that.  Commands missing binaries return 127 and fail the step.
 2. **Manifest-based write guard**: all dumps happen before
    `save_manifest()`, so a failed init leaves no "initialized" trail.
-3. **`logs/` vs `state/log/`**: `logs/fwaudit.log` now holds the terminal
-   trace; the historical `logs/` dir also held `dump_system.txt`-style *run
-   summaries*.  `state/log/` is append-only raw step output.  Decision pending
-   on whether per-step summary artifacts (e.g. `logs/<step>.txt` with a
-   checked-output summary) get recreated.
-4. **Step dependencies**: a step-dependency concept was drafted (`register(
-   requires=…)`) and removed as dead code.  Keep an eye out when
-   `collect-system-logs-before|after` lands: if the "after" step truly
-   depends on the "before" one, re-introduce a dependency mechanism with
-   enforcement rather than relying on sequence position alone.
+3. **`logs/` vs `state/log/`**: `logs/fwaudit.log` holds the terminal trace
+   and `logs/` now also holds the system-log dumps (`dmesg-*.txt`,
+   `journal-*.txt`) — the historical `dump_system.txt`-style *run summaries*
+   slot in next to them.  `state/log/` is append-only raw step output.
+   Decision pending on whether per-step summary artifacts (e.g.
+   `logs/<step>.txt` with a checked-output summary) get recreated.
+4. **Step dependencies**: the drafted `register(requires=…)` stays removed.
+   `collect-system-logs-after` *does* consume data produced by the `-before`
+   step (`state/system-logs.json`), but deliberately degrades when that
+   marker is missing (it skips the audit-window file), and the strict
+   ordering enforces `-before` ran first in practice.  Sequence position
+   still suffices; no dependency mechanism re-introduced.
 5. **Root split per vendor**: `--root` selects the *top* of the tree; when
    collecting on several machines of different vendors a shared root carries
    all of them, keyed by their identity — same as the dump scripts.
@@ -220,3 +261,7 @@ can coexist with a directory called `fw_audit/` — same pattern as
    `Step.requires` are gone until a consumer exists.  A future `report`
    command that loads `state/manifest.json` back into a `DmiInfo` is the
    natural place to re-add `from_dict`.
+8. **Journald storage**: the multi-boot audit window relies on a persistent
+   journal (default for disk installs).  Not yet handled: detecting a
+   volatile journal and telling the operator the intermediate boots were
+   lost.

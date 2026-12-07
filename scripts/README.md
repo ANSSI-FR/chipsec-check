@@ -54,8 +54,10 @@ the checkout; no install is needed.
 
 A sequence of steps (some requiring a reboot between them) that collect
 hardware/firmware data and results for analysis and error reporting.
-Still mostly scaffolding: today the `init` step (system identity, layout,
-manifest) and the `collect-dmi` step (raw dmidecode dumps) exist.
+Steps so far: `init` (system identity, layout, manifest),
+`collect-system-logs-before` (system state at audit start),
+`collect-dmi` (raw dmidecode dumps), `collect-system-logs-after`
+(system state at audit end, incl. every boot of the audit).
 
 Full design notes: see `DESIGN.fwaudit.md`.
 
@@ -85,11 +87,15 @@ collected *dumps* still come from dmidecode. With:
   bios/                     # fwupd, keys, efivars, firmware-attributes, …
   logs/
     fwaudit.log             # append-only trace of everything printed to the terminal
+    dmesg-before.txt, journal-before.txt   # audit start (collect-system-logs-before)
+    dmesg-after.txt,  journal-after.txt    # audit end   (collect-system-logs-after)
+    journal-audit.txt, journal-boots.txt   # every boot of the audit in one place
   state/
     manifest.json           # machine identity snapshot incl. system-uuid (written at init)
     current                 # next step to run ("done" when finished)
     done/<step>             # completion markers
     log/<step>.log          # append-only per-step output
+    system-logs.json        # audit-start timestamp (brackets the journal window)
 ```
 
 Each step is a registered function; adding one is to drop a module into
