@@ -16,7 +16,7 @@ from typing import Optional
 
 #: Override for the cpuinfo file (tests); ``read_cpu_vendor(cpuinfo=...)``
 #: wins over this env var, which wins over the default path.
-ENV_CPUINFO = "FWAUDIT_CPUINFO"
+FWAUDIT_CPUINFO = "FWAUDIT_CPUINFO"
 DEFAULT_CPUINFO = "/proc/cpuinfo"
 
 #: ``vendor_id`` -> normalized family name.
@@ -37,7 +37,7 @@ def read_cpu_vendor(cpuinfo: Optional[str] = None) -> dict:
     unknown/other vendor id, which is preserved verbatim in ``vendor_id``).
     Raises ``CpuError`` when the file is unreadable or has no vendor_id.
     """
-    path = Path(cpuinfo or os.environ.get(ENV_CPUINFO) or DEFAULT_CPUINFO)
+    path = Path(cpuinfo or os.environ.get(FWAUDIT_CPUINFO) or DEFAULT_CPUINFO)
     try:
         text = path.read_text(errors="replace")
     except OSError as exc:

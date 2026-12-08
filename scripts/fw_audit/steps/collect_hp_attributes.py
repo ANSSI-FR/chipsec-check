@@ -44,7 +44,7 @@ STEP = "collect-hp-attributes"
 
 #: HP's BIOS-settings report on the EFI system partition (read-only input).
 DEFAULT_SETTINGS = "/efi/HpSetup.txt"
-ENV_SETTINGS = "FWAUDIT_HPSETUP"
+FWAUDIT_HPSETUP = "FWAUDIT_HPSETUP"
 
 
 def _decode(source: bytes) -> str:
@@ -82,7 +82,7 @@ def read_product_name(source: bytes) -> Optional[str]:
 
 @register(description="archive the HP BIOS-settings report (bios/HpSetup.txt)")
 def collect_hp_attributes(state: State) -> int:
-    settings = Path(os.environ.get(ENV_SETTINGS) or DEFAULT_SETTINGS)
+    settings = Path(os.environ.get(FWAUDIT_HPSETUP) or DEFAULT_SETTINGS)
     if not settings.is_file():
         return 0                        # not an HP machine (or no ESP report)
     product = state.get_dmi().product_name

@@ -25,8 +25,8 @@ class SysfsTest(unittest.TestCase):
     def setUpClass(cls):
         cls.sysfs = tempfile.mkdtemp(prefix="fwaudit-dmi-")
         cls.addClassCleanup(shutil.rmtree, cls.sysfs)
-        cls._old = os.environ.get(dmi.ENV_SYSFS)
-        os.environ[dmi.ENV_SYSFS] = cls.sysfs
+        cls._old = os.environ.get(dmi.FWAUDIT_DMI_SYSFS)
+        os.environ[dmi.FWAUDIT_DMI_SYSFS] = cls.sysfs
         cls.addClassCleanup(_restore_env, cls._old)
 
     def setUp(self):
@@ -41,9 +41,9 @@ class SysfsTest(unittest.TestCase):
 
 def _restore_env(old):
     if old is None:
-        os.environ.pop(dmi.ENV_SYSFS, None)
+        os.environ.pop(dmi.FWAUDIT_DMI_SYSFS, None)
     else:
-        os.environ[dmi.ENV_SYSFS] = old
+        os.environ[dmi.FWAUDIT_DMI_SYSFS] = old
 
 
 class SlugTest(unittest.TestCase):

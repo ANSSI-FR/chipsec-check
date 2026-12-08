@@ -36,12 +36,12 @@ STEP = "collect-efivars"
 
 #: Runtime UEFI variables pseudo-filesystem (read-only input).
 DEFAULT_EFIVARS = "/sys/firmware/efi/efivars"
-ENV_EFIVARS = "FWAUDIT_EFIVARS"
+FWAUDIT_EFIVARS = "FWAUDIT_EFIVARS"
 
 
 @register(description="mirror the runtime EFI variables (efivarfs) into bios/efivars")
 def collect_efivars(state: State) -> int:
-    src = Path(os.environ.get(ENV_EFIVARS) or DEFAULT_EFIVARS)
+    src = Path(os.environ.get(FWAUDIT_EFIVARS) or DEFAULT_EFIVARS)
     if not src.is_dir():
         raise AuditError("%s is not an efivarfs mount; is this machine "
                          "UEFI-booted with efivarfs enabled?" % src)

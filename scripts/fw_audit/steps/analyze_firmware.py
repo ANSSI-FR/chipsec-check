@@ -38,7 +38,7 @@ STEP = "analyze-firmware"
 DEFAULT_RULES = Path("/usr/local/lib/fwhunt/rules")
 
 #: Env var naming the FwHunt rules directory ($FWAUDIT_FWHUNT_RULES).
-ENV_FWHUNT_RULES = "FWAUDIT_FWHUNT_RULES"
+FWAUDIT_FWHUNT_RULES = "FWAUDIT_FWHUNT_RULES"
 
 #: ``fwhunt_scan_analyzer.py`` is a click CLI and has no ``--version``; the
 #: ``--help`` listing documents the command set and the tool's provenance.
@@ -47,7 +47,7 @@ VERSION_PARAM = "--help"
 
 @register(description="FwHunt-scan the firmware dumps (bios/fwhunt/)")
 def analyze_firmware(state: State) -> int:
-    rules = Path(os.environ.get(ENV_FWHUNT_RULES) or DEFAULT_RULES)
+    rules = Path(os.environ.get(FWAUDIT_FWHUNT_RULES) or DEFAULT_RULES)
     if not rules.is_dir():
         raise AuditError(
             "FwHunt rules directory %s missing (set $FWAUDIT_FWHUNT_RULES)"

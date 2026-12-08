@@ -20,7 +20,7 @@ from typing import Optional
 from . import __version__, steps  # noqa: F401  (importing steps registers them)
 from .dmi import DmiError
 from .registry import (STEPS, ordered_steps, pending_step, run_pending, run_step)
-from .state import (ENV_ROOT, DEFAULT_ROOT, AuditError, NotInitialized, State,
+from .state import (FWAUDIT_ROOT, DEFAULT_ROOT, AuditError, NotInitialized, State,
                     resolve_root)
 
 PROG = "fwaudit"
@@ -100,7 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", action="version", version="%s %s" % (PROG, __version__))
     parser.add_argument("--root", metavar="DIR", default=None,
-                        help="output root (default: $%s or %s)" % (ENV_ROOT, DEFAULT_ROOT))
+                        help="output root (default: $%s or %s)" % (FWAUDIT_ROOT, DEFAULT_ROOT))
 
     # Accepted after the subcommand too (e.g. "fwaudit run --root X").
     root_anywhere = argparse.ArgumentParser(add_help=False)

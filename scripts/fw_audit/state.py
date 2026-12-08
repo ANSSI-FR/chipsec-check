@@ -33,7 +33,7 @@ from .cpu import read_cpu_vendor
 from .dmi import DmiInfo, read_dmi
 
 DEFAULT_ROOT = "/srv"
-ENV_ROOT = "FWAUDIT_ROOT"
+FWAUDIT_ROOT = "FWAUDIT_ROOT"
 
 
 class AuditError(Exception):
@@ -48,7 +48,7 @@ def resolve_root(flag: Optional[str] = None,
                  env: Optional[dict] = None) -> Path:
     """``--root`` flag beats ``$FWAUDIT_ROOT``, which beats ``/srv``."""
     env = os.environ if env is None else env
-    value = flag or env.get(ENV_ROOT) or DEFAULT_ROOT
+    value = flag or env.get(FWAUDIT_ROOT) or DEFAULT_ROOT
     return Path(value).expanduser()
 
 

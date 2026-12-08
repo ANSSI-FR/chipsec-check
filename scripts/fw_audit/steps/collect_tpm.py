@@ -35,7 +35,7 @@ STEP = "collect-tpm"
 
 #: Kernel event log securityfs exposes; root-only on a TPM system.
 DEFAULT_EVENTLOG = "/sys/kernel/security/tpm0/binary_bios_measurements"
-ENV_EVENTLOG = "FWAUDIT_TPM_EVENTLOG"
+FWAUDIT_TPM_EVENTLOG = "FWAUDIT_TPM_EVENTLOG"
 
 #: TCG CAP_VID (TPM2_PT_MANUFACTURER) -> (vendor, nature heuristic).
 #: The nature column separates discrete chips from firmware TPMs: Intel
@@ -88,7 +88,7 @@ def collect_tpm(state: State) -> int:
     log_version(state, "tpm2_pcrread")
     log_version(state, "tpm2_getcap")
     bios = state.bios_dir
-    eventlog = Path(os.environ.get(ENV_EVENTLOG) or DEFAULT_EVENTLOG)
+    eventlog = Path(os.environ.get(FWAUDIT_TPM_EVENTLOG) or DEFAULT_EVENTLOG)
     if not eventlog.is_file():
         raise AuditError(
             "TPM event log %s not available; is this a TPM system?"

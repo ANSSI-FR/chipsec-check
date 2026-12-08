@@ -33,7 +33,7 @@ from typing import Optional
 
 #: Override for the DMI sysfs tree (tests); ``read_dmi(sysfs_root=...)``
 #: wins over this env var, which wins over the default path.
-ENV_SYSFS = "FWAUDIT_DMI_SYSFS"
+FWAUDIT_DMI_SYSFS = "FWAUDIT_DMI_SYSFS"
 DEFAULT_SYSFS = "/sys/class/dmi/id"
 
 #: sysfs filename for each identity field (kernel DMI tree).
@@ -101,7 +101,7 @@ def read_dmi(sysfs_root: Optional[str] = None) -> DmiInfo:
     case changes.  Raises ``DmiError`` without any fallback when required
     fields are missing or unreadable.
     """
-    root = Path(sysfs_root or os.environ.get(ENV_SYSFS) or DEFAULT_SYSFS)
+    root = Path(sysfs_root or os.environ.get(FWAUDIT_DMI_SYSFS) or DEFAULT_SYSFS)
     if not root.is_dir():
         raise DmiError(
             "DMI sysfs tree %s not available; is this an x86/EFI system "
