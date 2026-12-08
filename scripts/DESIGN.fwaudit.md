@@ -10,12 +10,13 @@ record design notes as steps get added.
 
 ## 1. What exists today (scaffolding)
 
-- Six steps, running in order: `init` (scaffolding: identity, tree,
+- Seven steps, running in order: `init` (scaffolding: identity, tree,
   manifest), `collect-system-logs-before` (system state at audit start),
   `collect-dmi` (the raw dmidecode dumps), `collect-hardware` (OS-visible
   hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd` (fwupd
-  devices / HSI / bios-settings), and `collect-system-logs-after` (system
-  state at audit end, incl. every boot of the audit).
+  devices / HSI / bios-settings), `collect-tpm` (TPM event log + PCRs), and
+  `collect-system-logs-after` (system state at audit end, incl. every boot
+  of the audit).
 - CLI: `fwaudit init | status | next | run [STEP]`.
 - Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
   defaulting to `/srv`.
@@ -25,8 +26,9 @@ record design notes as steps get added.
   markers, append-only `state/log/<step>.log`.
 - Collected data: `hardware/` holds the dmidecode dumps and the
   lshw/lspci/lsusb/lscpu reference, `bios/` the fwupd dumps
-  (`fwupd-devices.*`, `fwupd-hsi.*`, `firmware-attributes.*`), and `logs/`
-  the `dmesg-before/after.txt` + `journal-before/after.txt` snapshots, the
+  (`fwupd-devices.*`, `fwupd-hsi.*`, `firmware-attributes.*`) and the TPM
+  artifacts (`tpm_eventlog.{bin,txt}`, `tpm_pcr.txt`), and `logs/` the
+  `dmesg-before/after.txt` + `journal-before/after.txt` snapshots, the
   `journal-audit.txt` window, and per-tool version snapshots under
   `logs/versions/`.
 
@@ -229,6 +231,28 @@ Only assigned textual names differ from dump_system (`fwupd.txt`→
 firmware attributes (`/sys/class/firmware-attributes`) is deliberately left
 out — it overlaps with the fwsetup tool and belongs to a dedicated step.
 
+### The TPM step
+
+`collect-tpm` stores the attestation-relevant TPM data under `bios/`: the
+raw binary boot event log the firmware generated (copied verbatim from
+`/sys/kernel/security/tpm0/binary_bios_measurements`), its human-readable
+parse (`tpm2_eventlog`), and the current PCR values (`tpm2_pcrread`):
+
+```
+bios/tpm_eventlog.bin   (raw, root-only source)
+bios/tpm_eventlog.txt   (tpm2_eventlog --eventlog-version=2)
+bios/tpm_pcr.txt        (tpm2_pcrread)
+```
+
+`$FWAUDIT_TPM_EVENTLOG` overrides the kernel event-log path (tests).
+The historical `tpm2.txt` (`tpm2_getcap` properties/commands) is
+deliberately **not** collected: it is a static capability dump that was
+never acted upon, its PCR-allocation half is redundant with `tpm2_pcrread`,
+and the TPM identity/firmware version already sits structured in
+`bios/fwupd-devices.json`.  A TPM-less machine fails this step by design
+(the event log is absent), signalling a hardware finding rather than
+silently producing nothing.
+
 ## 5. CLI
 
 ```
@@ -267,6 +291,7 @@ scripts/
       collect_dmi.py  dmidecode dumps
       collect_hardware.py  OS-visible hardware reference (lshw/lspci/…)
       collect_fwupd.py     fwupd devices / HSI / bios-settings
+      collect_tpm.py       TPM event log + PCRs
       _system_logs.py  shared before/after logic (not a step)
       collect_system_logs_after.py  audit-end snapshot + journal window
   tests/
@@ -314,12 +339,13 @@ can coexist with a directory called `fw_audit/` — same pattern as
    journal (default for disk installs).  Not yet handled: detecting a
    volatile journal and telling the operator the intermediate boots were
    lost.
-9. **IOMMU + TPM are separate steps, not hardware dumps**: dump_system
-   collected `iommu.txt` and `tpm2.txt` in its hardware block; fwaudit will
-   instead audit IOMMU in a dedicated testing step (via `fwupdmgr security`
-   and/or log parsing) and TPM in its own step.  Not implemented yet.
-   Similarly open: whether `hardware/` should also hold `lsblk -J` (block
-   storage, JSON) and `uname -a` as reference extras.
+9. **IOMMU stays a separate audit step**: dump_system collected `iommu.txt`
+   in its hardware block; fwaudit audits IOMMU in a dedicated testing step
+   (via `fwupdmgr security` and/or log parsing).  Not implemented yet.
+   (The TPM, the other dump_system hardware-block item, was moved to its own
+   `collect-tpm` step.)  Open on the hardware reference side: whether
+   `hardware/` should also hold `lsblk -J` (block storage, JSON) and
+   `uname -a` as extras.
 10. **Missing tools hard-fail by design**: `collect-hardware` returns rc 127
     when a binary is absent rather than skipping it, so an incomplete
     reference is never silent.  A missing tool is a mkosi image packaging

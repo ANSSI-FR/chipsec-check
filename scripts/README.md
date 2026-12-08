@@ -54,12 +54,13 @@ the checkout; no install is needed.
 
 A sequence of steps (some requiring a reboot between them) that collect
 hardware/firmware data and results for analysis and error reporting.
-Steps so far: `init` (system identity, layout, manifest),
+Step order: `init` (system identity, layout, manifest),
 `collect-system-logs-before` (system state at audit start),
 `collect-dmi` (raw dmidecode dumps), `collect-hardware` (OS-visible
 hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd`
-(fwupd devices / HSI / bios-settings), `collect-system-logs-after`
-(system state at audit end, incl. every boot of the audit).
+(fwupd devices / HSI / bios-settings), `collect-tpm` (TPM event log +
+PCR values), `collect-system-logs-after` (system state at audit end,
+incl. every boot of the audit).
 
 Full design notes: see `DESIGN.fwaudit.md`.
 
@@ -95,6 +96,8 @@ collected *dumps* still come from dmidecode. With:
     fwupd-devices.txt, fwupd-devices.json   # collect-fwupd
     fwupd-hsi.txt, fwupd-hsi.json
     firmware-attributes.txt, firmware-attributes.json
+    tpm_eventlog.bin, tpm_eventlog.txt     # collect-tpm
+    tpm_pcr.txt
   logs/
     fwaudit.log             # append-only trace of everything printed to the terminal
     dmesg-before.txt, journal-before.txt   # audit start (collect-system-logs-before)

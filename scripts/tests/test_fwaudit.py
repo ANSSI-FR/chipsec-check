@@ -91,6 +91,20 @@ case "$1" in
 esac
 """
 
+FAKE_TPM_EVENTLOG = """#!/bin/sh
+case "$1" in
+  --version) echo "tpm2_eventlog fake 5.7" ;;
+  *) echo "FAKE TPM EVENTLOG" ;;
+esac
+"""
+
+FAKE_TPM_PCRREAD = """#!/bin/sh
+case "$1" in
+  --version) echo "tpm2_pcrread fake 5.7" ;;
+  *) echo "FAKE TPM PCR" ;;
+esac
+"""
+
 
 def run_cli(argv, root):
     """Run the CLI against ``root``; returns (rc, stdout, stderr)."""
@@ -129,6 +143,16 @@ class FwauditTestCase(unittest.TestCase):
         os.environ["FWAUDIT_DMI_SYSFS"] = cls._dmi
         cls.addClassCleanup(_pop_env, "FWAUDIT_DMI_SYSFS", cls._old_dmi)
 
+        # collect-tpm: a fake kernel event log + $FWAUDIT_TPM_EVENTLOG
+        cls._eventlog = tempfile.NamedTemporaryFile(prefix="fwaudit-tpm-",
+                                                    suffix=".log", delete=False)
+        cls._eventlog.write(b"FAKE TPM EVENTLOG BIN\n")
+        cls._eventlog.close()
+        cls.addClassCleanup(os.unlink, cls._eventlog.name)
+        cls._old_evlog = os.environ.get("FWAUDIT_TPM_EVENTLOG")
+        os.environ["FWAUDIT_TPM_EVENTLOG"] = cls._eventlog.name
+        cls.addClassCleanup(_pop_env, "FWAUDIT_TPM_EVENTLOG", cls._old_evlog)
+
         # collect-dmi dumps (dmidecode --dump-bin / full text)
         cls._bindir = tempfile.mkdtemp(prefix="fwaudit-bin-")
         cls.addClassCleanup(shutil.rmtree, cls._bindir)
@@ -139,7 +163,9 @@ class FwauditTestCase(unittest.TestCase):
                            ("lsusb", FAKE_LSUSB),
                            ("lspci", FAKE_LSPCI),
                            ("lscpu", FAKE_LSCPU),
-                           ("fwupdmgr", FAKE_FWUPDMGR)): 
+                           ("fwupdmgr", FAKE_FWUPDMGR),
+                           ("tpm2_eventlog", FAKE_TPM_EVENTLOG),
+                           ("tpm2_pcrread", FAKE_TPM_PCRREAD)): 
             fake = os.path.join(cls._bindir, name)
             with open(fake, "w") as fh:
                 fh.write(code)
@@ -220,7 +246,7 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertTrue(os.path.exists(os.path.join(host, "state/done/collect-dmi")))
         # each step logged exactly one delimiter pair
         for name in ("init", "collect-system-logs-before", "collect-dmi",
-                     "collect-hardware", "collect-fwupd",
+                     "collect-hardware", "collect-fwupd", "collect-tpm",
                      "collect-system-logs-after"):
             log = self.read_file("state/log/%s.log" % name)
             self.assertEqual(log.count("run %s ===" % name), 1, name)
@@ -290,6 +316,29 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(self.read_file("bios/firmware-attributes.json"),
                          '{"BiosSettings":[]}\n')
 
+    def test_run_collects_tpm(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        # raw binary event log preserved verbatim, then parsed + pcr dump
+        self.assertEqual(self.read_file("bios/tpm_eventlog.bin"),
+                         "FAKE TPM EVENTLOG BIN\n")
+        self.assertEqual(self.read_file("bios/tpm_eventlog.txt"),
+                         "FAKE TPM EVENTLOG\n")
+        self.assertEqual(self.read_file("bios/tpm_pcr.txt"), "FAKE TPM PCR\n")
+        # the historical tpm2.txt (tpm2_getcap dumps) is not reproduced
+        self.assertFalse(os.path.exists(os.path.join(self.host_dir(), "bios", "tpm2.txt")))
+
+    def test_collect_tpm_without_eventlog_fails(self):
+        run_cli(["init"], self._root)
+        os.environ["FWAUDIT_TPM_EVENTLOG"] = "/nonexistent/tpm/eventlog"
+        try:
+            rc, out, err = run_cli(["run", "collect-tpm", "--force"], self._root)
+        finally:
+            os.environ["FWAUDIT_TPM_EVENTLOG"] = self._eventlog.name
+        self.assertEqual(rc, 1)
+        self.assertIn("TPM event log", err)
+
     def test_collects_tool_versions(self):
         run_cli(["init"], self._root)
         rc, out, err = run_cli(["run"], self._root)
@@ -303,6 +352,8 @@ class CliEndToEndTest(FwauditTestCase):
             "lspci": ("--version", "lspci fake 3.15\n"),
             "lscpu": ("--version", "lscpu fake 2.41\n"),
             "fwupdmgr": ("--version", "fwupdmgr fake 2.1.9\n"),
+            "tpm2_eventlog": ("--version", "tpm2_eventlog fake 5.7\n"),
+            "tpm2_pcrread": ("--version", "tpm2_pcrread fake 5.7\n"),
         }.items():
             self.assertEqual(self.read_file("logs/versions/%s.txt" % binary),
                              "$ %s %s\n%s" % (binary, param, version))
