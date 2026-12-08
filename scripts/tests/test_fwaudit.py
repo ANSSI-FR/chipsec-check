@@ -207,6 +207,19 @@ echo "FAKE CHIPSEC UTIL $*" > "$out"
 exit 0
 """
 
+FAKE_FWHUNT = """#!/bin/sh
+# fake fwhunt_scan_analyzer.py: --help probe; scan-firmware prints a report
+# (run_cmd writes it to the report file) and exits with $FAKE_FWHUNT_RC.
+if [ "$1" = "--help" ]; then
+  echo "Usage: fwhunt_scan_analyzer.py [OPTIONS] COMMAND [ARGS]..."
+  exit 0
+fi
+last=""
+for a in "$@"; do last="$a"; done
+echo "Scanner result FAKE-RULE (variant: v1) No threat detected ($last)"
+exit "${FAKE_FWHUNT_RC:-0}"
+"""
+
 
 def run_cli(argv, root):
     """Run the CLI against ``root``; returns (rc, stdout, stderr)."""
@@ -297,6 +310,14 @@ class FwauditTestCase(unittest.TestCase):
         os.environ["FWAUDIT_EFIVARS"] = cls._efivars
         cls.addClassCleanup(_pop_env, "FWAUDIT_EFIVARS", cls._old_efivars)
 
+        # analyze-firmware: an (empty) FwHunt rules directory, so the default
+        # run on the Intel fixture can scan the fake firmware dump.
+        cls._fwhunt_rules = tempfile.mkdtemp(prefix="fwaudit-fwhunt-rules-")
+        cls.addClassCleanup(shutil.rmtree, cls._fwhunt_rules)
+        cls._old_fwhunt = os.environ.get("FWAUDIT_FWHUNT_RULES")
+        os.environ["FWAUDIT_FWHUNT_RULES"] = cls._fwhunt_rules
+        cls.addClassCleanup(_pop_env, "FWAUDIT_FWHUNT_RULES", cls._old_fwhunt)
+
         # collect-dmi dumps (dmidecode --dump-bin / full text)
         cls._bindir = tempfile.mkdtemp(prefix="fwaudit-bin-")
         cls.addClassCleanup(shutil.rmtree, cls._bindir)
@@ -313,7 +334,8 @@ class FwauditTestCase(unittest.TestCase):
                            ("tpm2_getcap", FAKE_TPM_GETCAP),
                            ("mokutil", FAKE_MOKUTIL),
                            ("chipsec_main", FAKE_CHIPSEC_MAIN),
-                           ("chipsec_util", FAKE_CHIPSEC_UTIL)): 
+                           ("chipsec_util", FAKE_CHIPSEC_UTIL),
+                           ("fwhunt_scan_analyzer.py", FAKE_FWHUNT)): 
             fake = os.path.join(cls._bindir, name)
             with open(fake, "w") as fh:
                 fh.write(code)
@@ -401,7 +423,7 @@ class CliEndToEndTest(FwauditTestCase):
                      "collect-secure-boot-keys", "collect-hp-attributes",
                      "collect-efivars", "collect-tpm",
                      "recompute-pcr", "collect-chipsec",
-                     "dump-firmware",
+                     "dump-firmware", "analyze-firmware",
                      "collect-system-logs-after"):
             log = self.read_file("state/log/%s.log" % name)
             self.assertEqual(log.count("run %s ===" % name), 1, name)
@@ -654,7 +676,7 @@ class CliEndToEndTest(FwauditTestCase):
         rc, out, err = run_cli(["run", "collect-chipsec", "--force"], self._root)
         self.assertEqual(rc, 127)                  # mkosi packaging bug
 
-    # -- dump-firmware --------------------------------------------------------
+    # -- dump-firmware / analyze-firmware ------------------------------------
 
     def _amd_cpuinfo(self):
         path = tempfile.NamedTemporaryFile(prefix="fwaudit-cpu-amd-",
@@ -701,6 +723,48 @@ class CliEndToEndTest(FwauditTestCase):
         rc, out, err = run_cli(["run", "dump-firmware", "--force"], self._root)
         self.assertEqual(rc, 127)                  # mkosi packaging bug
 
+    def test_run_analyze_firmware(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        report = ("bios/fwhunt/spibios_chipsec_vR1CET85W(1.54).bin.txt")
+        self.assertIn("# fwhunt_scan_analyzer.py scan-firmware -d",
+                      self.read_file(report))
+        self.assertIn("Scanner result FAKE-RULE", self.read_file(report))
+
+    def test_analyze_firmware_skips_empty_dumps(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        # a stale 0-byte dump (failed AMD mem read) must not be scanned
+        stale = os.path.join(self.host_dir(), "bios", "spibios_16MB_vX.bin")
+        open(stale, "w").close()
+        self.addCleanup(os.unlink, stale)
+        rc, out, err = run_cli(["run", "analyze-firmware", "--force"],
+                               self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("skipping empty dump", err)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "bios", "fwhunt", "spibios_16MB_vX.bin.txt")))
+
+    def test_analyze_firmware_fwhunt_exit_is_data(self):
+        # scan-firmware exits 1 on "no modules found" — a result, not a failure
+        os.environ["FAKE_FWHUNT_RC"] = "1"
+        self.addCleanup(_pop_env, "FAKE_FWHUNT_RC", None)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "bios", "fwhunt",
+            "spibios_chipsec_vR1CET85W(1.54).bin.txt")))
+
+    def test_analyze_firmware_without_dumps_fails(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "analyze-firmware", "--force"],
+                               self._root)
+        self.assertEqual(rc, 1)                    # nothing to scan
+        self.assertIn("no firmware dumps", err)
+
     def test_collect_tpm_without_eventlog_fails(self):
         run_cli(["init"], self._root)
         os.environ["FWAUDIT_TPM_EVENTLOG"] = "/nonexistent/tpm/eventlog"
@@ -731,6 +795,9 @@ class CliEndToEndTest(FwauditTestCase):
             "chipsec_main": ("-h", "[CHIPSEC] Version  : 2.10.0\n"
                                     "usage: chipsec_main [options]\n"),
             "chipsec_util": ("-h", "[CHIPSEC] Version  : 2.10.0\n"),
+            "fwhunt_scan_analyzer.py": ("--help",
+                                        "Usage: fwhunt_scan_analyzer.py "
+                                        "[OPTIONS] COMMAND [ARGS]...\n"),
         }.items():
             self.assertEqual(self.read_file("logs/versions/%s.txt" % binary),
                              "$ %s %s\n%s" % (binary, param, version))

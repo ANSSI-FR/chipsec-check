@@ -65,9 +65,9 @@ hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd`
 `collect-tpm` (TPM event log + PCR values), `recompute-pcr` (diffs the
 event-log-replayed PCRs against the live TPM), `collect-chipsec`
 (CHIPSEC platform security tests), `dump-firmware` (raw SPI flash image;
-Intel `spi dump`, AMD 16/64 MB physical-memory reads),
-`collect-system-logs-after` (system state at audit end, incl. every boot
-of the audit).
+Intel `spi dump`, AMD 16/64 MB physical-memory reads), `analyze-firmware`
+(FwHunt scans of those images), `collect-system-logs-after` (system
+state at audit end, incl. every boot of the audit).
 
 Full design notes: see `DESIGN.fwaudit.md`.
 
@@ -117,6 +117,7 @@ collected *dumps* still come from dmidecode. With:
     spibios_chipsec_v<ver>.bin            # dump-firmware (Intel: spi dump)
     spibios_16MB_v<ver>.bin,              #   (AMD: physical-memory SPI windows,
     spibios_64MB_v<ver>.bin               #    top-of-4GB and 40-bit MMIO hole)
+    fwhunt/<image>.txt                    # analyze-firmware: FwHunt scan per image
   logs/
     fwaudit.log             # append-only trace of everything printed to the terminal
     dmesg-before.txt, journal-before.txt   # audit start (collect-system-logs-before)

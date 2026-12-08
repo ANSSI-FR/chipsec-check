@@ -10,7 +10,7 @@ record design notes as steps get added.
 
 ## 1. What exists today (scaffolding)
 
-- Thirteen steps, running in order: `init` (scaffolding: identity, tree,
+- Fourteen steps, running in order: `init` (scaffolding: identity, tree,
   manifest), `collect-system-logs-before` (system state at audit start),
   `collect-dmi` (the raw dmidecode dumps), `collect-hardware` (OS-visible
   hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd` (fwupd
@@ -21,8 +21,9 @@ record design notes as steps get added.
   event log + PCRs + identity), `recompute-pcr` (diffs the
   event-log-replayed PCRs against the live TPM), `collect-chipsec`
   (CHIPSEC platform security tests), `dump-firmware` (raw SPI flash
-  image, Intel vs AMD path), and `collect-system-logs-after` (system
-  state at audit end, incl. every boot of the audit).
+  image, Intel vs AMD path), `analyze-firmware` (FwHunt scans of the
+  images), and `collect-system-logs-after` (system state at audit end,
+  incl. every boot of the audit).
 - CLI: `fwaudit init | status | next | run [STEP]`.
 - Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
   defaulting to `/srv`.
@@ -38,8 +39,9 @@ record design notes as steps get added.
   EFI variables under `efivars/`, the TPM
   artifacts (`tpm_eventlog.{bin,txt}`, `tpm_pcr.txt`, `tpm2-info.txt`),
   the `tpm_recompute.txt` PCR diff, the CHIPSEC results
-  (`chipsec.txt`/`.json`) and the raw firmware images (`spibios_*.bin`,
-  `dump-firmware`), and `logs/` the
+  (`chipsec.txt`/`.json`), the raw firmware images (`spibios_*.bin`,
+  `dump-firmware`) and their FwHunt analysis under `fwhunt/`
+  (`analyze-firmware`), and `logs/` the
   `dmesg-before/after.txt` + `journal-before/after.txt` snapshots, the
   `journal-audit.txt` window, and per-tool version snapshots under
   `logs/versions/`.
@@ -457,6 +459,29 @@ path.  The dump list is a pure function
 (`fw_audit/steps/dump_firmware.py::firmware_dumps(vendor, version, dest)`)
 so the transposition is pinned by unit tests.
 
+### The firmware analysis step
+
+`analyze-firmware` is where dump_bios's fwhunt loop *moved* (a separate
+commit so a dump can be taken without re-running the scans): it runs
+`fwhunt_scan_analyzer.py scan-firmware -d <rules> <image>` over every
+non-empty `bios/spibios_*.bin`, writing one report per image under
+`bios/fwhunt/` (the historical dump_bios concatenated all scans into a
+single `bios/fwhunt.txt`; per-image reports keep independent dumps
+separable — `cat bios/fwhunt/*.txt` recovers the combined view).  Empty
+dumps (a failed `mem read`) are skipped with a note.
+
+The rules directory defaults to `/usr/local/lib/fwhunt/rules` (where the
+audit image installs `third-party/fwhunt`), overridable via
+`$FWAUDIT_FWHUNT_RULES`; a missing directory fails the step (AuditError).
+**`scan-firmware`'s exit code is result data, like chipsec_main's**: it
+returns 0 when it scanned (threat detected or not) and 1 when it found no
+extractable modules or no applicable rules — both legitimate on
+unsupported/odd images, and the reason is printed in the report.  The
+step fails only when there is nothing to scan (no dumps — run
+`dump-firmware` first), when a scan produced no report artifact, or the
+binary is missing (rc 127).  `fwhunt_scan_analyzer.py --help` is probed
+into `logs/versions/` (click CLI, no `--version`).
+
 ## 5. CLI
 
 ```
@@ -502,6 +527,7 @@ scripts/
       recompute_pcr.py     diff eventlog-replayed vs live PCRs
       collect_chipsec.py   CHIPSEC platform tests (bios/chipsec.txt/.json)
       dump_firmware.py     raw SPI flash image (bios/spibios_*.bin; Intel/AMD)
+      analyze_firmware.py  FwHunt scans of the images (bios/fwhunt/)
       _secure_boot_keys.py  shared key-dump logic (not a step; reused by the
                             future custom_keys step)
       _system_logs.py  shared before/after logic (not a step)
@@ -624,3 +650,14 @@ can coexist with a directory called `fw_audit/` — same pattern as
     `dmesg -n 1` (suppresses the kernel console — a live-host side
     effect, not a collection) and `ls -lsth` (the produced dumps are
     listed with sizes in the step log instead).
+18. **analyze-firmware**: the fwhunt loop of dump_bios, split into its own
+    step (and commit).  Reports per image under `bios/fwhunt/` instead of
+    the historical single `bios/fwhunt.txt`; empty dumps (failed
+    `mem read`s) are skipped.  `scan-firmware` exit codes are result data
+    (1 = "no modules found"), as with chipsec_main.  Rules dir
+    `/usr/local/lib/fwhunt/rules` is env-overridable and checked against
+    dump_bios's hidden assumptions.  *Suggested, not implemented*: record
+    sha256 of each `spibios_*.bin` (the future post-custom-keys dump then
+    reports whether the firmware blob changed), and snapshot the FwHunt
+    rules dir (hash/list) alongside `logs/versions/` so scan provenance
+    is complete.
