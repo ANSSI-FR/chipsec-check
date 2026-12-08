@@ -10,10 +10,12 @@ record design notes as steps get added.
 
 ## 1. What exists today (scaffolding)
 
-- Four steps, running in order: `init` (scaffolding: identity, tree,
+- Five steps, running in order: `init` (scaffolding: identity, tree,
   manifest), `collect-system-logs-before` (system state at audit start),
-  `collect-dmi` (the raw dmidecode dumps), and `collect-system-logs-after`
-  (system state at audit end, incl. every boot of the audit).
+  `collect-dmi` (the raw dmidecode dumps), `collect-hardware` (OS-visible
+  hardware reference: lshw/lspci/lsusb/lscpu), and
+  `collect-system-logs-after` (system state at audit end, incl. every boot of
+  the audit).
 - CLI: `fwaudit init | status | next | run [STEP]`.
 - Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
   defaulting to `/srv`.
@@ -21,9 +23,10 @@ record design notes as steps get added.
   host directory derived from it.
 - State machine: `state/current` (next step or `done`), `state/done/<step>`
   markers, append-only `state/log/<step>.log`.
-- Collected data: `hardware/dmidecode.{bin,txt}`, and under `logs/` the
-  `dmesg-before/after.txt` + `journal-before/after.txt` snapshots plus the
-  `journal-audit.txt` window.
+- Collected data: `hardware/dmidecode.{bin,txt}` plus `hardware/lshw.*`,
+  `hardware/lsusb.txt`, `hardware/lspci*.txt`, `hardware/lscpu.*`, and under
+  `logs/` the `dmesg-before/after.txt` + `journal-before/after.txt`
+  snapshots plus the `journal-audit.txt` window.
 
 ## 2. Host directory (matches dump_system/dump_bios)
 
@@ -183,6 +186,30 @@ The `-after` step tolerates a missing marker (e.g. run alone with `--force`):
 it then skips the audit-window file and still collects the current-boot
 snapshots and boot index.
 
+### The hardware step
+
+`collect-hardware` re-creates the "hardware reference" block of dump_system:
+`lshw`, `lsusb`, `lspci`, `lspci -vvvnn`, `lscpu` (all into `hardware/`),
+plus a machine-readable variant where the tool exposes one (`lshw -json`,
+`lscpu -J`, `lspci -vmm`, `lsusb -tv`).  These are *reference* dumps, not
+test inputs — analysis tools read them, nothing executes them.
+
+- `lspci.txt` keeps dump_system's filename but now holds only the short
+  listing: the huge `-vvvnn` register dump goes to its own
+  `lspci-verbose.txt` instead of being appended into the short list.
+- dumps that coincide with other steps stay there: dmidecode lives in
+  `collect-dmi`, `dmesg`/`journalctl` in the system-logs steps.  The
+  IOMMU and TPM dumps of dump_system are deliberately **not** collected
+  here: they belong to dedicated, separate steps (an IOMMU *audit* step
+  driven by `fwupdmgr security` or log parsing, and a TPM step), not to
+  the hardware reference.
+- Standalone hardware steps keep the firmware dumps (`collect-dmi`) and the
+  OS-visible enumeration (`collect-hardware`) independently re-runnable, and
+  keep "what the firmware thinks" separate from "what the OS sees".
+- Missing binaries hard-fail the step (rc 127) on purpose: a silent skip
+  would hide an incomplete reference.  A missing tool is a packaging bug to
+  fix in the mkosi image, not something to paper over at audit time.
+
 ## 5. CLI
 
 ```
@@ -218,6 +245,7 @@ scripts/
       init.py       scaffolding step (identity, tree, manifest)
       collect_system_logs_before.py  audit-start dmesg/journal snapshot
       collect_dmi.py  dmidecode dumps
+      collect_hardware.py  OS-visible hardware reference (lshw/lspci/…)
       _system_logs.py  shared before/after logic (not a step)
       collect_system_logs_after.py  audit-end snapshot + journal window
   tests/
@@ -265,3 +293,14 @@ can coexist with a directory called `fw_audit/` — same pattern as
    journal (default for disk installs).  Not yet handled: detecting a
    volatile journal and telling the operator the intermediate boots were
    lost.
+9. **IOMMU + TPM are separate steps, not hardware dumps**: dump_system
+   collected `iommu.txt` and `tpm2.txt` in its hardware block; fwaudit will
+   instead audit IOMMU in a dedicated testing step (via `fwupdmgr security`
+   and/or log parsing) and TPM in its own step.  Not implemented yet.
+   Similarly open: whether `hardware/` should also hold `lsblk -J` (block
+   storage, JSON) and `uname -a` as reference extras.
+10. **Missing tools hard-fail by design**: `collect-hardware` returns rc 127
+    when a binary is absent rather than skipping it, so an incomplete
+    reference is never silent.  A missing tool is a mkosi image packaging
+    bug to fix there (the image already ships lshw, pciutils, usbutils,
+    util-linux, tpm2-tools).

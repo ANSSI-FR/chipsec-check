@@ -9,4 +9,5 @@ bracket everything in between.  Future middle steps (reboot points, chipsec,
 from . import init  # noqa: F401  (registration side effect)
 from . import collect_system_logs_before  # noqa: F401  (registration side effect)
 from . import collect_dmi  # noqa: F401  (registration side effect)
+from . import collect_hardware  # noqa: F401  (registration side effect)
 from . import collect_system_logs_after  # noqa: F401  (registration side effect; must stay last)

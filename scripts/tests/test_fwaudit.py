@@ -38,6 +38,35 @@ case "$1" in
 esac
 """
 
+FAKE_LSHW = """#!/bin/sh
+case "$1" in
+  -json) echo '{"class":"system","id":"fake"}' ;;
+  *) echo "FAKE LSHW" ;;
+esac
+"""
+
+FAKE_LSUSB = """#!/bin/sh
+case "$1" in
+  -tv) echo "FAKE LSUSB TV" ;;
+  *) echo "FAKE LSUSB" ;;
+esac
+"""
+
+FAKE_LSPCI = """#!/bin/sh
+case "$1" in
+  -vvvnn) echo "FAKE LSPCI VVVNN" ;;
+  -vmm) echo "FAKE LSPCI VMM" ;;
+  *) echo "FAKE LSPCI" ;;
+esac
+"""
+
+FAKE_LSCPU = """#!/bin/sh
+case "$1" in
+  -J) echo '{"lscpu":[]}' ;;
+  *) echo "FAKE LSCPU" ;;
+esac
+"""
+
 
 def run_cli(argv, root):
     """Run the CLI against ``root``; returns (rc, stdout, stderr)."""
@@ -81,7 +110,11 @@ class FwauditTestCase(unittest.TestCase):
         cls.addClassCleanup(shutil.rmtree, cls._bindir)
         for name, code in (("dmidecode", FAKE_DMIDECODE),
                            ("dmesg", FAKE_DMESG),
-                           ("journalctl", FAKE_JOURNALCTL)):
+                           ("journalctl", FAKE_JOURNALCTL),
+                           ("lshw", FAKE_LSHW),
+                           ("lsusb", FAKE_LSUSB),
+                           ("lspci", FAKE_LSPCI),
+                           ("lscpu", FAKE_LSCPU)):
             fake = os.path.join(cls._bindir, name)
             with open(fake, "w") as fh:
                 fh.write(code)
@@ -162,7 +195,7 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertTrue(os.path.exists(os.path.join(host, "state/done/collect-dmi")))
         # each step logged exactly one delimiter pair
         for name in ("init", "collect-system-logs-before", "collect-dmi",
-                     "collect-system-logs-after"):
+                     "collect-hardware", "collect-system-logs-after"):
             log = self.read_file("state/log/%s.log" % name)
             self.assertEqual(log.count("run %s ===" % name), 1, name)
             self.assertEqual(log.count("exit 0 ==="), 1, name)
@@ -194,6 +227,26 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertTrue(os.path.exists(os.path.join(host, "logs", "journal-after.txt")))
         self.assertFalse(os.path.exists(os.path.join(host, "logs", "journal-audit.txt")))
         self.assertFalse(os.path.exists(os.path.join(host, "state", "system-logs.json")))
+
+    def test_run_collects_hardware_reference(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        # text dumps, dump_system's command set
+        self.assertEqual(self.read_file("hardware/lshw.txt"), "FAKE LSHW\n")
+        self.assertEqual(self.read_file("hardware/lsusb.txt"), "FAKE LSUSB\n")
+        self.assertEqual(self.read_file("hardware/lspci.txt"), "FAKE LSPCI\n")
+        # lspci -vvvnn stays in its own file, not concatenated into lspci.txt
+        self.assertEqual(self.read_file("hardware/lspci-verbose.txt"),
+                         "FAKE LSPCI VVVNN\n")
+        self.assertEqual(self.read_file("hardware/lscpu.txt"), "FAKE LSCPU\n")
+        # machine-readable variants where the tool supports them
+        self.assertEqual(self.read_file("hardware/lshw.json"),
+                         '{"class":"system","id":"fake"}\n')
+        self.assertEqual(self.read_file("hardware/lscpu.json"), '{"lscpu":[]}\n')
+        self.assertEqual(self.read_file("hardware/lspci-vmm.txt"),
+                         "FAKE LSPCI VMM\n")
+        self.assertEqual(self.read_file("hardware/lsusb-tv.txt"), "FAKE LSUSB TV\n")
 
     def test_fwaudit_log_is_append_only(self):
         run_cli(["init"], self._root)

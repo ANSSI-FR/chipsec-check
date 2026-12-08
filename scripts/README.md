@@ -56,7 +56,8 @@ A sequence of steps (some requiring a reboot between them) that collect
 hardware/firmware data and results for analysis and error reporting.
 Steps so far: `init` (system identity, layout, manifest),
 `collect-system-logs-before` (system state at audit start),
-`collect-dmi` (raw dmidecode dumps), `collect-system-logs-after`
+`collect-dmi` (raw dmidecode dumps), `collect-hardware` (OS-visible
+hardware reference: lshw/lspci/lsusb/lscpu), `collect-system-logs-after`
 (system state at audit end, incl. every boot of the audit).
 
 Full design notes: see `DESIGN.fwaudit.md`.
@@ -84,6 +85,11 @@ collected *dumps* still come from dmidecode. With:
 ```
 <root>/<manufacturer>/<product>_<system-version>/
   hardware/                 # dmidecode dumps, lshw/lspci/lsusb, …
+    dmidecode.txt, dmidecode.bin       # collect-dmi
+    lshw.txt, lshw.json                # collect-hardware
+    lsusb.txt, lsusb-tv.txt
+    lspci.txt, lspci-verbose.txt, lspci-vmm.txt
+    lscpu.txt, lscpu.json
   bios/                     # fwupd, keys, efivars, firmware-attributes, …
   logs/
     fwaudit.log             # append-only trace of everything printed to the terminal
