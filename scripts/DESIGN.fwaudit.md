@@ -10,7 +10,7 @@ record design notes as steps get added.
 
 ## 1. What exists today (scaffolding)
 
-- Fourteen steps, running in order: `init` (scaffolding: identity, tree,
+- Sixteen steps: fourteen run in order — `init` (scaffolding: identity, tree,
   manifest), `collect-system-logs-before` (system state at audit start),
   `collect-dmi` (the raw dmidecode dumps), `collect-hardware` (OS-visible
   hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd` (fwupd
@@ -23,7 +23,11 @@ record design notes as steps get added.
   (CHIPSEC platform security tests), `dump-firmware` (raw SPI flash
   image, Intel vs AMD path), `analyze-firmware` (FwHunt scans of the
   images), and `collect-system-logs-after` (system state at audit end,
-  incl. every boot of the audit).
+  incl. every boot of the audit) — plus **two manual opt-in steps**
+  (`prepare-custom-keys-switch`, `finish-custom-keys-switch`) that pivot
+  the machine from the shim's MOK keys to custom UEFI keys.  Manual steps
+  never run in a plain `fwaudit run`; they require reboots and are invoked
+  explicitly (see "The custom-keys switch").
 - CLI: `fwaudit init | status | next | run [STEP]`.
 - Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
   defaulting to `/srv`.
@@ -124,7 +128,7 @@ the path, but on short-lived audits it is taken as constant.
 ## 4. Steps
 
 A step is a function `func(state) -> int` (0 = success) registered through
-`@register(description=…, first=False, reboot_after=False)`:
+`@register(description=…, first=False, manual=False, reboot_after=False)`:
 
 ```python
 # fw_audit/steps/new_step.py
@@ -150,6 +154,11 @@ register`; `fw_audit.steps` carries no re-exports).  The runner provides:
 - **Advance**: on success, mark `done/<step>` and set `state/current` to the
   next not-done step (or `done`).  On failure, leave the step pending and
   point `state/current` at it so `next` retries the same step.
+- **Manual steps**: `manual=True` steps (the custom-keys switch) are never
+  part of the default chain — `pending_step`/`_advance` skip them, so a
+  plain `fwaudit run` completes without ever touching them.  The operator
+  runs them explicitly (`fwaudit run <step>`, no `--force` needed);
+  `status` lists the not-yet-completed ones under `manual:`.
 - **Reboot points**: a step with `reboot_after=True` still completes, but
   `run`/`next` stop afterwards and print a "reboot required" message; the
   next invocation resumes at `state/current`.  No automatic reboot
@@ -270,6 +279,40 @@ The per-database dump lives in `fw_audit/steps/_secure_boot_keys.py`
 later step can re-run the identical collection *after* enrolling custom
 keys and save to `bios/custom_keys/` — the factory-vs-custom comparison
 then reduces to diffing the two directories.
+
+### The custom-keys switch
+
+Pivoting the machine from the shim's MOK-based Secure Boot keys to custom
+UEFI keys spans two **manual** steps separated by a reboot; nothing collects
+data, both mutate the boot configuration, hence `manual=True` and
+`reboot_after=True` on each.
+
+`prepare-custom-keys-switch` queues the shim's MOK erasure
+(`mokutil --reset --root-pw` — the password MokManager asks for is root's,
+so there is no interactive prompt for the audit to answer), then prints the
+operator-facing sequence: `systemctl reboot --firmware-setup`, accept the
+MOK erasure proposed by the shim (MokManager, password `root`), and boot
+back **without** enrolling any key.
+
+`finish-custom-keys-switch` runs after that reboot and refuses to touch
+anything until the machine is proven to be where the prepare step left it:
+
+- the firmware is in **Setup Mode** — the global `SetupMode` EFI variable
+  (read from efivarfs, same `$FWAUDIT_EFIVARS` override as
+  `collect-efivars`) must be set; and
+- the MOK store is down to the shim's built-in certificate — `mokutil -l
+  --short` must list nothing but `fedoraca` (the listing is archived as
+  `bios/mok-short.txt`).
+
+Only then does it install systemd-boot where the shim was:
+`EFI/BOOT/BOOTX64.EFI` is copied to `BOOTX64.EFI.back` **first** (that
+`.back` is the only remaining copy of the shim, so an existing `.back`
+aborts the step and offers a `mv` into the audit tree rather than ever
+overwrite it) and `EFI/systemd/systemd-bootx64.efi` takes its place.  The
+step then prints the next reboot: a *normal* boot (`systemctl reboot`, not
+`--firmware-setup`) and enrollment of the custom UEFI keys from
+systemd-boot's menu.  A later collection step re-runs `collect_keys` into
+`bios/custom_keys/` for the factory-vs-custom diff.
 
 ### The HP attributes step
 
@@ -528,6 +571,8 @@ scripts/
       collect_chipsec.py   CHIPSEC platform tests (bios/chipsec.txt/.json)
       dump_firmware.py     raw SPI flash image (bios/spibios_*.bin; Intel/AMD)
       analyze_firmware.py  FwHunt scans of the images (bios/fwhunt/)
+      prepare_custom_keys_switch.py  mokutil --reset + reboot guide (manual)
+      finish_custom_keys_switch.py  verify Setup Mode/MOK, install systemd-boot (manual)
       _secure_boot_keys.py  shared key-dump logic (not a step; reused by the
                             future custom_keys step)
       _system_logs.py  shared before/after logic (not a step)
@@ -661,3 +706,21 @@ can coexist with a directory called `fw_audit/` — same pattern as
     reports whether the firmware blob changed), and snapshot the FwHunt
     rules dir (hash/list) alongside `logs/versions/` so scan provenance
     is complete.
+19. **prepare-custom-keys-switch** (manual, reboot): queues the shim's MOK
+    erasure (`mokutil --reset --root-pw`; root's password is the one
+    MokManager asks, so nothing is interactive) and prints the reboot
+    guide — `systemctl reboot --firmware-setup`, accept the shim's MOK
+    erasure (password `root`), boot back *without* enrolling any key.
+    A failing `mokutil --reset` fails the step (there is nothing to accept
+    at the next boot otherwise).
+20. **finish-custom-keys-switch** (manual, reboot): verifies the machine is
+    where prepare left it — firmware in Setup Mode (the `SetupMode` efivar
+    set) and `mokutil -l --short` showing nothing but the shim's built-in
+    `fedoraca` (listing archived as `bios/mok-short.txt`) — then backs up
+    `EFI/BOOT/BOOTX64.EFI` to `BOOTX64.EFI.back` (an existing `.back`
+    aborts, offering a `mv` into the audit tree, since it is the only shim
+    copy) and installs `EFI/systemd/systemd-bootx64.efi` in its place, so
+    the custom keys can be enrolled from systemd-boot's menu.  Both pairs
+    of steps are `manual=True`: they mutate the boot configuration and
+    interrupt the audit with reboots, so a plain `fwaudit run` never runs
+    them.

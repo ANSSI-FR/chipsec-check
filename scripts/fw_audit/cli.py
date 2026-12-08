@@ -59,6 +59,11 @@ def cmd_status(args, state: State) -> int:
                    % (pending, _description(pending)))
     else:
         state.note("current: done")
+    manual = [s.name for s in ordered_steps()
+              if s.manual and not state.is_done(s.name)]
+    if manual:
+        state.note("manual:  %s (opt-in; run them with 'fwaudit run')"
+                   % ", ".join(manual))
     return 0
 
 

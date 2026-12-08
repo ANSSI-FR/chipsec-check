@@ -69,6 +69,18 @@ Intel `spi dump`, AMD 16/64 MB physical-memory reads), `analyze-firmware`
 (FwHunt scans of those images), `collect-system-logs-after` (system
 state at audit end, incl. every boot of the audit).
 
+Two further steps pivot the machine from the shim's MOK keys to custom
+UEFI keys.  They are **manual** (never run by `fwaudit run`, and each ends
+in a reboot), so they only run when invoked explicitly:
+
+```
+fwaudit run prepare-custom-keys-switch   # queue the shim's MOK erasure, reboot
+                                          #   (into firmware setup: MokManager,
+                                          #   password root), boot back w/o enrolling
+fwaudit run finish-custom-keys-switch    # verify Setup Mode + cleared MOK, install
+                                          #   systemd-boot, reboot (normal!) to enroll
+```
+
 Full design notes: see `DESIGN.fwaudit.md`.
 
 ```
@@ -118,6 +130,7 @@ collected *dumps* still come from dmidecode. With:
     spibios_16MB_v<ver>.bin,              #   (AMD: physical-memory SPI windows,
     spibios_64MB_v<ver>.bin               #    top-of-4GB and 40-bit MMIO hole)
     fwhunt/<image>.txt                    # analyze-firmware: FwHunt scan per image
+    mok-short.txt                         # finish-custom-keys-switch: cleared-MOK listing
   logs/
     fwaudit.log             # append-only trace of everything printed to the terminal
     dmesg-before.txt, journal-before.txt   # audit start (collect-system-logs-before)
@@ -134,8 +147,10 @@ collected *dumps* still come from dmidecode. With:
 
 Each step is a registered function; adding one is to drop a module into
 `fw_audit/steps/` that decorates its function with `@register(...)` (declare
-`first=True` for steps that must run before all others, and
-`reboot_after=True` to stop the run and require a reboot before continuing).
+`first=True` for steps that must run before all others, `manual=True` for
+opt-in steps that must never run in a default `fwaudit run` (only
+explicitly, via `fwaudit run <step>`), and `reboot_after=True` to stop the
+run and require a reboot before continuing).
 The runner only executes the pending step (see `status`/`current`),
 re-runs require `--force`, and per-step output is appended under
 `state/log/<step>.log` while collected files land in `hardware/`, `bios/`, …

@@ -162,6 +162,7 @@ echo "  raw: 0x2"
 FAKE_MOKUTIL = """#!/bin/sh
 case "$1" in
   --version) echo "mokutil fake 0.7.2" ;;
+  --reset) echo "MOK reset request queued"; exit "${FAKE_MOKUTIL_RESET_RC:-0}" ;;
   -l)
     case "$2" in
       -a) echo "FAKE MOKUTIL SUMMARY" ;;
@@ -171,6 +172,7 @@ case "$1" in
       --dbx) echo "FAKE MOKUTIL DBX" ;;
       --mok) echo "FAKE MOKUTIL MOK" ;;
       --mokx) echo "FAKE MOKUTIL MOKX" ;;
+      --short) echo "${FAKE_MOKUTIL_SHORT-fedoraca: 4f8a1b2c}" ;;
     esac ;;
 esac
 """
@@ -310,6 +312,14 @@ class FwauditTestCase(unittest.TestCase):
         os.environ["FWAUDIT_EFIVARS"] = cls._efivars
         cls.addClassCleanup(_pop_env, "FWAUDIT_EFIVARS", cls._old_efivars)
 
+        # the custom-keys switch (manual steps): a fake ESP; loader files and
+        # the SetupMode variable only exist when a test creates them.
+        cls._esp = tempfile.mkdtemp(prefix="fwaudit-esp-")
+        cls.addClassCleanup(shutil.rmtree, cls._esp)
+        cls._old_esp = os.environ.get("FWAUDIT_ESP")
+        os.environ["FWAUDIT_ESP"] = cls._esp
+        cls.addClassCleanup(_pop_env, "FWAUDIT_ESP", cls._old_esp)
+
         # analyze-firmware: an (empty) FwHunt rules directory, so the default
         # run on the Intel fixture can scan the fake firmware dump.
         cls._fwhunt_rules = tempfile.mkdtemp(prefix="fwaudit-fwhunt-rules-")
@@ -368,6 +378,34 @@ class FwauditTestCase(unittest.TestCase):
     def read_file(self, rel):
         with open(os.path.join(self.host_dir(), rel)) as fh:
             return fh.read()
+
+    # -- custom-keys-switch fixtures -----------------------------------------
+
+    def set_setup_mode(self, on=True):
+        """Write (or clear) the firmware SetupMode variable in the efivars fixture."""
+        var = os.path.join(self._efivars,
+                           "SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+        with open(var, "wb") as fh:
+            fh.write(b"\x07\x00\x00\x00" + (b"\x01" if on else b"\x00"))
+        self.addCleanup(os.unlink, var)
+
+    def esp(self, *rel):
+        return os.path.join(self._esp, *rel)
+
+    def loader_files(self):
+        """Create a fake shim + systemd-boot under the ESP fixture."""
+        shim = self.esp("EFI", "BOOT", "BOOTX64.EFI")
+        systemd = self.esp("EFI", "systemd", "systemd-bootx64.efi")
+        os.makedirs(os.path.dirname(shim), exist_ok=True)
+        os.makedirs(os.path.dirname(systemd), exist_ok=True)
+        with open(shim, "w") as fh:
+            fh.write("FAKE SHIM")
+        with open(systemd, "w") as fh:
+            fh.write("FAKE SYSTEMD-BOOT")
+        for path in (shim, systemd, shim + ".back"):
+            if os.path.exists(path):
+                self.addCleanup(os.unlink, path)
+        return shim, systemd
 
 
 class CliEndToEndTest(FwauditTestCase):
@@ -886,6 +924,126 @@ class CliEndToEndTest(FwauditTestCase):
             self.assertIn("root:    %s" % self._root, err)  # --root, not env
         finally:
             os.environ.pop("FWAUDIT_ROOT", None)
+
+    # -- custom-keys switch (manual steps) ------------------------------------
+
+    def test_manual_steps_are_opt_in(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("audit complete", err)
+        # the pivot steps never run in a plain 'run'…
+        for step in ("prepare-custom-keys-switch", "finish-custom-keys-switch"):
+            self.assertFalse(os.path.exists(os.path.join(
+                self.host_dir(), "state", "done", step)), step)
+        # …but 'status' surfaces them so they can be invoked explicitly
+        rc, out, err = run_cli(["status"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("manual:", err)
+        self.assertIn("prepare-custom-keys-switch, finish-custom-keys-switch", err)
+        # explicit run needs no --force, and completes as a reboot point
+        rc, out, err = run_cli(["run", "prepare-custom-keys-switch"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "prepare-custom-keys-switch")))
+
+    def test_prepare_custom_keys_switch(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "prepare-custom-keys-switch"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("systemctl reboot --firmware-setup", err)
+        self.assertIn("password", err)
+        self.assertIn("reboot required", err)          # reboot_after
+        log = self.read_file("state/log/prepare-custom-keys-switch.log")
+        self.assertIn("mokutil --reset --root-pw", log)
+
+    def test_prepare_mokutil_failure_fails(self):
+        os.environ["FAKE_MOKUTIL_RESET_RC"] = "5"
+        self.addCleanup(_pop_env, "FAKE_MOKUTIL_RESET_RC", None)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "prepare-custom-keys-switch"], self._root)
+        self.assertEqual(rc, 5)
+        self.assertIn("mokutil --reset failed", err)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "prepare-custom-keys-switch")))
+
+    def test_finish_custom_keys_switch_happy(self):
+        self.set_setup_mode()
+        shim, systemd = self.loader_files()
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "finish-custom-keys-switch"], self._root)
+        self.assertEqual(rc, 0)
+        # the shim was backed up first, then systemd-boot installed in its place
+        with open(shim) as fh:
+            self.assertEqual(fh.read(), "FAKE SYSTEMD-BOOT")
+        with open(self.esp("EFI", "BOOT", "BOOTX64.EFI.back")) as fh:
+            self.assertEqual(fh.read(), "FAKE SHIM")
+        # the cleared-MOK evidence was archived
+        self.assertEqual(self.read_file("bios/mok-short.txt"), "fedoraca: 4f8a1b2c\n")
+        self.assertIn("systemctl reboot", err)         # the enrollment reboot
+        self.assertIn("reboot required", err)          # reboot_after
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "finish-custom-keys-switch")))
+        self.addCleanup(os.unlink, self.esp("EFI", "BOOT", "BOOTX64.EFI.back"))
+
+    def test_finish_requires_setup_mode(self):
+        shim, systemd = self.loader_files()
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "finish-custom-keys-switch"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("Setup Mode", err)
+        with open(shim) as fh:
+            self.assertEqual(fh.read(), "FAKE SHIM")   # untouched
+        self.assertFalse(os.path.exists(self.esp("EFI", "BOOT", "BOOTX64.EFI.back")))
+
+    def test_finish_rejects_nonempty_mok(self):
+        self.set_setup_mode()
+        shim, systemd = self.loader_files()
+        os.environ["FAKE_MOKUTIL_SHORT"] = ("fedoraca: 4f8a1b2c\n"
+                                            "myca: deadbeef")
+        self.addCleanup(_pop_env, "FAKE_MOKUTIL_SHORT", None)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "finish-custom-keys-switch"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("myca", err)
+        self.assertIn("MOK store still holds", err)
+        with open(shim) as fh:
+            self.assertEqual(fh.read(), "FAKE SHIM")   # untouched
+        self.assertFalse(os.path.exists(self.esp("EFI", "BOOT", "BOOTX64.EFI.back")))
+
+    def test_finish_rejects_missing_fedoraca(self):
+        self.set_setup_mode()
+        self.loader_files()
+        os.environ["FAKE_MOKUTIL_SHORT"] = ""          # nothing at all listed
+        self.addCleanup(_pop_env, "FAKE_MOKUTIL_SHORT", None)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "finish-custom-keys-switch"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("no fedoraca", err)
+
+    def test_finish_aborts_when_backup_exists(self):
+        self.set_setup_mode()
+        shim, systemd = self.loader_files()
+        backup = self.esp("EFI", "BOOT", "BOOTX64.EFI.back")
+        with open(backup, "w") as fh:
+            fh.write("KEEP")
+        self.addCleanup(os.unlink, backup)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "finish-custom-keys-switch"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("BOOTX64.EFI.back already exists", err)
+        self.assertIn("mv %s" % backup, err)           # copy-pastable remedy
+        with open(shim) as fh:
+            self.assertEqual(fh.read(), "FAKE SHIM")   # BOOTX64.EFI untouched too
+        with open(backup) as fh:
+            self.assertEqual(fh.read(), "KEEP")
+
+    def test_finish_fails_without_loader_files(self):
+        self.set_setup_mode()
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "finish-custom-keys-switch"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("BOOTX64.EFI", err)
 
 
 class StateMachineTest(FwauditTestCase):

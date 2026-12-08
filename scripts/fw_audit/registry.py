@@ -5,6 +5,9 @@ registered via ``@register``.  The runner takes care of:
 
 - only running the pending step (see ``pending_step``); re-running a completed
   step requires ``--force``,
+- never running **manual** steps in the default chain: ``manual=True`` steps
+  (e.g. the custom-keys pivot) only run when invoked explicitly with
+  ``fwaudit run <step>``,
 - appending a ``=== <timestamp> … ===`` header/footer to ``state/log/<step>.log``,
 - marking the step done and advancing ``state/current`` on success,
 - stopping with a distinct message after a ``reboot_after`` step so the
@@ -31,11 +34,14 @@ class Step:
     func: Callable[[State], int]
     description: str = ""
     first: bool = False
+    #: opt-in step: never part of the default pending chain; the operator
+    #: runs it explicitly ("fwaudit run <step>") and it needs no --force.
+    manual: bool = False
     reboot_after: bool = False  # stop after this step; reboot before continuing
 
 
 def register(*, description: str = "", first: bool = False,
-             reboot_after: bool = False) -> Callable:
+             manual: bool = False, reboot_after: bool = False) -> Callable:
     """Register a step function; the step name is the dashed function name."""
 
     def deco(func: Callable[[State], int]) -> Callable[[State], int]:
@@ -43,7 +49,8 @@ def register(*, description: str = "", first: bool = False,
         if name in STEPS:
             raise ValueError("duplicate step %r" % name)
         STEPS[name] = Step(name=name, func=func, description=description,
-                           first=first, reboot_after=reboot_after)
+                           first=first, manual=manual,
+                           reboot_after=reboot_after)
         return func
 
     return deco
@@ -69,13 +76,14 @@ def pending_step(state: State) -> Optional[str]:
     if cur == "done":
         return None
     for step in ordered_steps():
-        if not state.is_done(step.name):
+        if not step.manual and not state.is_done(step.name):
             return step.name
     return None
 
 
 def _advance(state: State) -> None:
-    remaining = [s.name for s in ordered_steps() if not state.is_done(s.name)]
+    remaining = [s.name for s in ordered_steps()
+                 if not s.manual and not state.is_done(s.name)]
     state.set_current(remaining[0] if remaining else "done")
 
 
@@ -98,7 +106,7 @@ def run_step(state: State, name: str, force: bool = False) -> int:
         )
     if state.is_done(name) and not force:
         raise AuditError("step %r already completed; use --force to re-run" % name)
-    if not force:
+    if not force and not step.manual:
         pending = pending_step(state)
         if pending != name:
             hint = "the audit is complete" if pending is None \
