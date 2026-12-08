@@ -63,9 +63,9 @@ hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd`
 (HP BIOS-settings report; fails on a product-name mismatch),
 `collect-efivars` (raw mirror of the runtime EFI variables),
 `collect-tpm` (TPM event log + PCR values), `recompute-pcr` (diffs the
-event-log-replayed PCRs against the live TPM),
-`collect-system-logs-after` (system state at audit end,
-incl. every boot of the audit).
+event-log-replayed PCRs against the live TPM), `collect-chipsec`
+(CHIPSEC platform security tests), `collect-system-logs-after` (system
+state at audit end, incl. every boot of the audit).
 
 Full design notes: see `DESIGN.fwaudit.md`.
 
@@ -111,6 +111,7 @@ collected *dumps* still come from dmidecode. With:
     tpm_pcr.txt
     tpm2-info.txt          # TPM identity (vendor, discrete vs firmware)
     tpm_recompute.txt      # recompute-pcr: event-log replay vs live PCRs
+    chipsec.json, chipsec.txt             # collect-chipsec (CHIPSEC results)
   logs/
     fwaudit.log             # append-only trace of everything printed to the terminal
     dmesg-before.txt, journal-before.txt   # audit start (collect-system-logs-before)

@@ -10,7 +10,7 @@ record design notes as steps get added.
 
 ## 1. What exists today (scaffolding)
 
-- Eleven steps, running in order: `init` (scaffolding: identity, tree,
+- Twelve steps, running in order: `init` (scaffolding: identity, tree,
   manifest), `collect-system-logs-before` (system state at audit start),
   `collect-dmi` (the raw dmidecode dumps), `collect-hardware` (OS-visible
   hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd` (fwupd
@@ -19,9 +19,9 @@ record design notes as steps get added.
   BIOS-settings report, when it names this host), `collect-efivars` (raw
   mirror of the runtime EFI variables), `collect-tpm` (TPM
   event log + PCRs + identity), `recompute-pcr` (diffs the
-  event-log-replayed PCRs against the live TPM), and
-  `collect-system-logs-after` (system state at audit end, incl. every
-  boot of the audit).
+  event-log-replayed PCRs against the live TPM), `collect-chipsec`
+  (CHIPSEC platform security tests), and `collect-system-logs-after`
+  (system state at audit end, incl. every boot of the audit).
 - CLI: `fwaudit init | status | next | run [STEP]`.
 - Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
   defaulting to `/srv`.
@@ -35,8 +35,9 @@ record design notes as steps get added.
   Boot key databases under `factory_keys/`, the HP BIOS-settings report
   (`HpSetup.txt`, when it names this host), a raw mirror of the runtime
   EFI variables under `efivars/`, the TPM
-  artifacts (`tpm_eventlog.{bin,txt}`, `tpm_pcr.txt`, `tpm2-info.txt`) and
-  the `tpm_recompute.txt` PCR diff, and `logs/` the
+  artifacts (`tpm_eventlog.{bin,txt}`, `tpm_pcr.txt`, `tpm2-info.txt`),
+  the `tpm_recompute.txt` PCR diff and the CHIPSEC results
+  (`chipsec.txt`/`.json`), and `logs/` the
   `dmesg-before/after.txt` + `journal-before/after.txt` snapshots, the
   `journal-audit.txt` window, and per-tool version snapshots under
   `logs/versions/`.
@@ -395,6 +396,32 @@ sha1:
   replay — the report documents that so the analyst knows a ``mismatch``
   is not necessarily a failure of the measurement chain.
 
+### The chipsec step
+
+`collect-chipsec` runs the CHIPSEC platform security assessment
+(`chipsec_main`, installed in the image) once, as root and letting
+chipsec load its own kernel module (exactly as dump_system did),
+capturing the console transcript into `bios/chipsec.txt` and the
+structured per-module results into `bios/chipsec.json` (`-j`); the
+CHIPSEC version snapshot goes to `logs/versions/chipsec_main.txt`
+(`-h`, since chipsec has no `--version`).
+
+The only difference from dump_system is the artifact set: the historical
+`chipsec_v…` markdown report is replaced by the `.json` results + `.txt`
+transcript (the transcript name follows the other collected files), and
+parsing/reporting is the analysis milestone's job (see §7).
+
+**chipsec's exit code is result data, not a step failure.**  The code is
+a bitfield (bit 3 FAIL, bit 4 ERROR, bit 5 EXCEPTION…), and chipsec
+routinely exits non-zero — on AMD and on not-yet-supported recent Intel
+platforms, "Platform is not supported" plus a flood of
+NotApplicable/Error is the *norm*, not an audit failure.  The collection
+succeeded whenever the artifacts exist, so the step returns 0 and
+records chipsec's code in the step log; only a missing `chipsec_main`
+binary fails the step (rc 127 = packaging bug).  Producing an analysis
+warning from these results (unsupported platform, meaningful FAILs) is a
+later step.
+
 ## 5. CLI
 
 ```
@@ -438,6 +465,7 @@ scripts/
       collect_efivars.py  raw efivarfs mirror (bios/efivars; streams, no cp)
       collect_tpm.py       TPM event log + PCRs
       recompute_pcr.py     diff eventlog-replayed vs live PCRs
+      collect_chipsec.py   CHIPSEC platform tests (bios/chipsec.txt/.json)
       _secure_boot_keys.py  shared key-dump logic (not a step; reused by the
                             future custom_keys step)
       _system_logs.py  shared before/after logic (not a step)
@@ -541,3 +569,11 @@ can coexist with a directory called `fw_audit/` — same pattern as
     corpus, e.g. a 0-byte PK).  Files are streamed with
     `shutil.copyfile` (no lseek).  Missing efivarfs or unreadable entries
     fail the step; `$FWAUDIT_EFIVARS` overrides the path (tests).
+16. **chipsec**: `collect-chipsec` runs `chipsec_main -v -j …` into
+    `bios/chipsec.txt`/`.json` as root (chipsec loads its own kernel
+    module, as in dump_system).  chipsec's exit code is a result
+    bitfield, routinely non-zero on unsupported platforms (AMD / recent
+    Intel): the step returns 0 whenever artifacts exist (127 only when
+    the binary is missing) and leaves the interpretation — warn on
+    "Platform is not supported", surface meaningful FAILs — to a later
+    analysis step.

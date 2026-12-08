@@ -174,6 +174,25 @@ case "$1" in
 esac
 """
 
+FAKE_CHIPSEC_MAIN = """#!/bin/sh
+# fake chipsec_main: -h probes the version; otherwise writes the -j <file>
+# JSON, prints a transcript, and exits with $FAKE_CHIPSEC_RC (default 0).
+if [ "$1" = "-h" ]; then
+  echo "[CHIPSEC] Version  : 2.10.0"
+  echo "usage: chipsec_main [options]"
+  exit 0
+fi
+prev=""
+for a in "$@"; do
+  [ "$prev" = "-j" ] && out="$a"
+  prev="$a"
+done
+[ -n "$out" ] && echo '{"chipsec.modules.common.bios_wp":{"result":"NotApplicable"}}' > "$out"
+echo "[CHIPSEC] Version  : 2.10.0"
+echo "[CHIPSEC] fake chipsec_main transcript"
+exit "${FAKE_CHIPSEC_RC:-0}"
+"""
+
 
 def run_cli(argv, root):
     """Run the CLI against ``root``; returns (rc, stdout, stderr)."""
@@ -278,7 +297,8 @@ class FwauditTestCase(unittest.TestCase):
                            ("tpm2_eventlog", FAKE_TPM_EVENTLOG),
                            ("tpm2_pcrread", FAKE_TPM_PCRREAD),
                            ("tpm2_getcap", FAKE_TPM_GETCAP),
-                           ("mokutil", FAKE_MOKUTIL)): 
+                           ("mokutil", FAKE_MOKUTIL),
+                           ("chipsec_main", FAKE_CHIPSEC_MAIN)): 
             fake = os.path.join(cls._bindir, name)
             with open(fake, "w") as fh:
                 fh.write(code)
@@ -365,7 +385,8 @@ class CliEndToEndTest(FwauditTestCase):
                      "collect-hardware", "collect-fwupd",
                      "collect-secure-boot-keys", "collect-hp-attributes",
                      "collect-efivars", "collect-tpm",
-                     "recompute-pcr", "collect-system-logs-after"):
+                     "recompute-pcr", "collect-chipsec",
+                     "collect-system-logs-after"):
             log = self.read_file("state/log/%s.log" % name)
             self.assertEqual(log.count("run %s ===" % name), 1, name)
             self.assertEqual(log.count("exit 0 ==="), 1, name)
@@ -586,6 +607,37 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertIn("sha256:", report)
         self.assertIn("recomputed", report)
 
+    def test_run_collects_chipsec(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        # structured per-module results + human-readable transcript
+        self.assertEqual(json.loads(self.read_file("bios/chipsec.json")),
+                         {"chipsec.modules.common.bios_wp":
+                          {"result": "NotApplicable"}})
+        self.assertIn("fake chipsec_main transcript",
+                      self.read_file("bios/chipsec.txt"))
+
+    def test_chipsec_nonzero_exit_is_data_not_failure(self):
+        # chipsec routinely exits non-zero (e.g. 0x10 EXCEPTION on AMD);
+        # the collection itself succeeded, so the audit must not stop.
+        os.environ["FAKE_CHIPSEC_RC"] = "16"
+        self.addCleanup(_pop_env, "FAKE_CHIPSEC_RC", None)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(os.path.join(self.host_dir(), "bios",
+                                                    "chipsec.json")))
+        self.assertIn("exited 16", self.read_file("state/log/collect-chipsec.log"))
+
+    def test_chipsec_missing_binary_hard_fails(self):
+        run_cli(["init"], self._root)
+        os.environ["PATH"] = self._hpsetup_dir     # no chipsec_main anywhere
+        self.addCleanup(os.environ.__setitem__, "PATH",
+                        self._bindir + os.pathsep + self._old_path)
+        rc, out, err = run_cli(["run", "collect-chipsec", "--force"], self._root)
+        self.assertEqual(rc, 127)                  # mkosi packaging bug
+
     def test_collect_tpm_without_eventlog_fails(self):
         run_cli(["init"], self._root)
         os.environ["FWAUDIT_TPM_EVENTLOG"] = "/nonexistent/tpm/eventlog"
@@ -613,6 +665,8 @@ class CliEndToEndTest(FwauditTestCase):
             "tpm2_pcrread": ("--version", "tpm2_pcrread fake 5.7\n"),
             "tpm2_getcap": ("--version", "tpm2_getcap fake 5.7\n"),
             "mokutil": ("--version", "mokutil fake 0.7.2\n"),
+            "chipsec_main": ("-h", "[CHIPSEC] Version  : 2.10.0\n"
+                                    "usage: chipsec_main [options]\n"),
         }.items():
             self.assertEqual(self.read_file("logs/versions/%s.txt" % binary),
                              "$ %s %s\n%s" % (binary, param, version))
