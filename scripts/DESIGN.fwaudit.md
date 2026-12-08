@@ -23,11 +23,15 @@ record design notes as steps get added.
   (CHIPSEC platform security tests), `dump-firmware` (raw SPI flash
   image, Intel vs AMD path), `analyze-firmware` (FwHunt scans of the
   images), and `collect-system-logs-after` (system state at audit end,
-  incl. every boot of the audit) — plus **two manual opt-in steps**
-  (`prepare-custom-keys-switch`, `finish-custom-keys-switch`) that pivot
-  the machine from the shim's MOK keys to custom UEFI keys.  Manual steps
-  never run in a plain `fwaudit run`; they require reboots and are invoked
-  explicitly (see "The custom-keys switch").
+  incl. every boot of the audit) — plus **four manual opt-in steps** that
+  pivot the machine from the shim's MOK keys to custom UEFI keys:
+  `prepare-custom-keys-switch` and `finish-custom-keys-switch` (queue the
+  MOK erasure, install systemd-boot), then `check-no-shim` and
+  `collect-custom-keys` (verify the shim-free boot and archive the newly
+  enrolled keys).  Manual steps never run in a plain `fwaudit run` — the
+  pivot requires reboots and the two verification steps only make sense
+  afterwards, so all four are invoked explicitly
+  (see "The custom-keys switch").
 - CLI: `fwaudit init | status | next | run [STEP]`.
 - Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
   defaulting to `/srv`.
@@ -311,8 +315,17 @@ aborts the step and offers a `mv` into the audit tree rather than ever
 overwrite it) and `EFI/systemd/systemd-bootx64.efi` takes its place.  The
 step then prints the next reboot: a *normal* boot (`systemctl reboot`, not
 `--firmware-setup`) and enrollment of the custom UEFI keys from
-systemd-boot's menu.  A later collection step re-runs `collect_keys` into
-`bios/custom_keys/` for the factory-vs-custom diff.
+systemd-boot's menu.  Two further manual steps close the loop after that
+enrollment reboot:
+
+- **check-no-shim** fails unless `mokutil -l` is empty — only the shim
+  populates the MOK store, so any listed certificate means the shim booted
+  again (stale `BOOTX64.EFI`, ESP fallback, …) — and always records the
+  boot manager's own account of the boot (`bootctl status` →
+  `bios/bootctl.txt`).
+- **collect-custom-keys** re-runs the factory key dump into
+  `bios/custom_keys/`, so the factory-vs-custom comparison is a mechanical
+  diff of the two directories (MOK/MOKX are now empty — no shim).
 
 ### The HP attributes step
 
@@ -573,8 +586,10 @@ scripts/
       analyze_firmware.py  FwHunt scans of the images (bios/fwhunt/)
       prepare_custom_keys_switch.py  mokutil --reset + reboot guide (manual)
       finish_custom_keys_switch.py  verify Setup Mode/MOK, install systemd-boot (manual)
+      check_no_shim.py  verify shim-free boot; record bootctl status (manual)
+      collect_custom_keys.py  post-switch key dump (custom_keys/; manual)
       _secure_boot_keys.py  shared key-dump logic (not a step; reused by the
-                            future custom_keys step)
+                            custom_keys step)
       _system_logs.py  shared before/after logic (not a step)
       collect_system_logs_after.py  audit-end snapshot + journal window
   tests/
@@ -720,7 +735,17 @@ can coexist with a directory called `fw_audit/` — same pattern as
     `EFI/BOOT/BOOTX64.EFI` to `BOOTX64.EFI.back` (an existing `.back`
     aborts, offering a `mv` into the audit tree, since it is the only shim
     copy) and installs `EFI/systemd/systemd-bootx64.efi` in its place, so
-    the custom keys can be enrolled from systemd-boot's menu.  Both pairs
-    of steps are `manual=True`: they mutate the boot configuration and
-    interrupt the audit with reboots, so a plain `fwaudit run` never runs
-    them.
+    the custom keys can be enrolled from systemd-boot's menu.  All four
+    pivot steps are `manual=True`: they mutate the boot configuration
+    and/or make no sense before the switch, so a plain `fwaudit run` never
+    runs them.
+21. **check-no-shim** (manual): the post-pivot proof — `mokutil -l` must be
+    empty (only the shim populates the MOK store; any certificate means a
+    shim booted again, and the step fails showing the listing), while
+    `bootctl status` is recorded unconditionally as `bios/bootctl.txt` (the
+    boot manager's own account of the boot; a missing artifact — no bootctl
+    — fails, a nonzero exit that still produced it is noted).
+22. **collect-custom-keys** (manual): re-runs the `collect-secure-boot-keys`
+    dump (shared `collect_keys`) into `bios/custom_keys/` after the switch,
+    so the factory-vs-custom comparison is a diff of the two directories;
+    MOK/MOKX are expected empty for lack of a shim.

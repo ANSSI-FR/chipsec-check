@@ -69,9 +69,9 @@ Intel `spi dump`, AMD 16/64 MB physical-memory reads), `analyze-firmware`
 (FwHunt scans of those images), `collect-system-logs-after` (system
 state at audit end, incl. every boot of the audit).
 
-Two further steps pivot the machine from the shim's MOK keys to custom
-UEFI keys.  They are **manual** (never run by `fwaudit run`, and each ends
-in a reboot), so they only run when invoked explicitly:
+Four further steps pivot the machine from the shim's MOK keys to custom
+UEFI keys and verify the result.  They are **manual** (never run by
+`fwaudit run`), so they only run when invoked explicitly:
 
 ```
 fwaudit run prepare-custom-keys-switch   # queue the shim's MOK erasure, reboot
@@ -79,6 +79,9 @@ fwaudit run prepare-custom-keys-switch   # queue the shim's MOK erasure, reboot
                                           #   password root), boot back w/o enrolling
 fwaudit run finish-custom-keys-switch    # verify Setup Mode + cleared MOK, install
                                           #   systemd-boot, reboot (normal!) to enroll
+fwaudit run check-no-shim                # after enrolling: MOK list empty + bootctl
+                                          #   status -> bios/bootctl.txt
+fwaudit run collect-custom-keys          # dump the enrolled keys -> bios/custom_keys/
 ```
 
 Full design notes: see `DESIGN.fwaudit.md`.
@@ -131,6 +134,9 @@ collected *dumps* still come from dmidecode. With:
     spibios_64MB_v<ver>.bin               #    top-of-4GB and 40-bit MMIO hole)
     fwhunt/<image>.txt                    # analyze-firmware: FwHunt scan per image
     mok-short.txt                         # finish-custom-keys-switch: cleared-MOK listing
+    bootctl.txt                           # check-no-shim: boot-manager status (bootctl)
+    custom_keys/                          # collect-custom-keys: keys after the switch
+      pk.txt … summary.txt                #   (same layout as factory_keys/)
   logs/
     fwaudit.log             # append-only trace of everything printed to the terminal
     dmesg-before.txt, journal-before.txt   # audit start (collect-system-logs-before)

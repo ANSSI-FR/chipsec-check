@@ -5,8 +5,8 @@ and the ``mokutil -l -a --short`` summary into ``bios/factory_keys/`` —
 the same data dump_system pulled via ``efi-readvar``, but from mokutil,
 which also sees the shim MOK/MOKX store and names the certificates.
 
-A later step re-runs the same collection after enrolling custom keys,
-saving to ``bios/custom_keys/``; the shared logic lives in
+``collect-custom-keys`` re-runs the same collection after enrolling custom
+keys, saving to ``bios/custom_keys/``; the shared logic lives in
 ``_secure_boot_keys.py`` (``collect_keys(state, step, dest_dir)``).
 """
 

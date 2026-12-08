@@ -173,8 +173,19 @@ case "$1" in
       --mok) echo "FAKE MOKUTIL MOK" ;;
       --mokx) echo "FAKE MOKUTIL MOKX" ;;
       --short) echo "${FAKE_MOKUTIL_SHORT-fedoraca: 4f8a1b2c}" ;;
+      *) echo "${FAKE_MOKUTIL_LIST}" ;;
     esac ;;
 esac
+"""
+
+FAKE_BOOTCTL = """#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "systemd 256 (256)"
+  exit 0
+fi
+echo "Boot Loader: systemd-boot 256"
+echo "Firmware: UEFI 2.80 (American Megatrends)"
+exit "${FAKE_BOOTCTL_RC:-0}"
 """
 
 FAKE_CHIPSEC_MAIN = """#!/bin/sh
@@ -343,6 +354,7 @@ class FwauditTestCase(unittest.TestCase):
                            ("tpm2_pcrread", FAKE_TPM_PCRREAD),
                            ("tpm2_getcap", FAKE_TPM_GETCAP),
                            ("mokutil", FAKE_MOKUTIL),
+                           ("bootctl", FAKE_BOOTCTL),
                            ("chipsec_main", FAKE_CHIPSEC_MAIN),
                            ("chipsec_util", FAKE_CHIPSEC_UTIL),
                            ("fwhunt_scan_analyzer.py", FAKE_FWHUNT)): 
@@ -933,7 +945,8 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(rc, 0)
         self.assertIn("audit complete", err)
         # the pivot steps never run in a plain 'run'…
-        for step in ("prepare-custom-keys-switch", "finish-custom-keys-switch"):
+        for step in ("prepare-custom-keys-switch", "finish-custom-keys-switch",
+                     "check-no-shim", "collect-custom-keys"):
             self.assertFalse(os.path.exists(os.path.join(
                 self.host_dir(), "state", "done", step)), step)
         # …but 'status' surfaces them so they can be invoked explicitly
@@ -941,6 +954,7 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(rc, 0)
         self.assertIn("manual:", err)
         self.assertIn("prepare-custom-keys-switch, finish-custom-keys-switch", err)
+        self.assertIn("check-no-shim, collect-custom-keys", err)
         # explicit run needs no --force, and completes as a reboot point
         rc, out, err = run_cli(["run", "prepare-custom-keys-switch"], self._root)
         self.assertEqual(rc, 0)
@@ -1044,6 +1058,65 @@ class CliEndToEndTest(FwauditTestCase):
         rc, out, err = run_cli(["run", "finish-custom-keys-switch"], self._root)
         self.assertEqual(rc, 1)
         self.assertIn("BOOTX64.EFI", err)
+
+    def test_check_no_shim_happy(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "check-no-shim"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("MOK list is empty", err)
+        record = self.read_file("bios/bootctl.txt")
+        self.assertTrue(record.startswith("# bootctl status\n"))
+        self.assertIn("systemd-boot 256", record)
+        log = self.read_file("state/log/check-no-shim.log")
+        self.assertIn("mokutil -l", log)
+        self.assertIn("bootctl status", log)
+        # the version probes were snapshotted
+        self.assertIn("systemd 256", self.read_file("logs/versions/bootctl.txt"))
+
+    def test_check_no_shim_fails_when_mok_nonempty(self):
+        os.environ["FAKE_MOKUTIL_LIST"] = "-----BEGIN CERTIFICATE-----\nFAKE MOK"
+        self.addCleanup(_pop_env, "FAKE_MOKUTIL_LIST", None)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "check-no-shim"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("a shim booted again", err)
+        self.assertIn("FAKE MOK", err)
+        # the bootctl record was still captured as diagnostics
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "bios", "bootctl.txt")))
+
+    def test_check_no_shim_fails_when_bootctl_missing(self):
+        run_cli(["init"], self._root)
+        # a PATH without bootctl (only mokutil): bootctl status cannot run,
+        # so no record is produced and the step must fail
+        dirn = tempfile.mkdtemp(prefix="fwaudit-nobootctl-")
+        self.addCleanup(shutil.rmtree, dirn)
+        dst = os.path.join(dirn, "mokutil")
+        shutil.copy2(os.path.join(self._bindir, "mokutil"), dst)
+        os.chmod(dst, os.stat(dst).st_mode
+                 | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        old = os.environ.get("PATH", "")
+        os.environ["PATH"] = dirn
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        rc, out, err = run_cli(["run", "check-no-shim"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("bootctl did not produce", err)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "bios", "bootctl.txt")))
+
+    def test_collect_custom_keys(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "collect-custom-keys"], self._root)
+        self.assertEqual(rc, 0)
+        for name, key in {"pk": "PK", "kek": "KEK", "db": "DB", "dbx": "DBX",
+                          "mok": "MOK", "mokx": "MOKX"}.items():
+            self.assertEqual(
+                self.read_file("bios/custom_keys/%s.txt" % name),
+                "FAKE MOKUTIL %s\n" % key, name)
+        self.assertEqual(self.read_file("bios/custom_keys/summary.txt"),
+                         "FAKE MOKUTIL SUMMARY\n")
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "collect-custom-keys")))
 
 
 class StateMachineTest(FwauditTestCase):

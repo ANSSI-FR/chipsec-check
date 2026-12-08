@@ -5,12 +5,12 @@ into a destination directory: one ``mokutil -l --<key>`` listing per key
 (pk/kek/db/dbx/mok/mokx) plus the ``mokutil -l -a --short`` summary, which
 cross-references each key with its human-readable certificate name.
 
-``collect-secure-boot-keys`` saves them under ``bios/factory_keys/``; a
-later step re-runs the same collection *after* enrolling custom keys,
-saving to ``bios/custom_keys/`` so the factory-vs-custom comparison is
-mechanical.  Keeping the per-key dump here (not in the step modules) is
-what lets both share it, mirroring ``_system_logs.py`` for the before/after
-log snapshots.
+``collect-secure-boot-keys`` saves them under ``bios/factory_keys/``;
+``collect-custom-keys`` re-runs the identical collection *after* enrolling
+custom keys, saving to ``bios/custom_keys/`` so the factory-vs-custom
+comparison is mechanical.  Keeping the per-key dump here (not in the step
+modules) is what lets both share it, mirroring ``_system_logs.py`` for the
+before/after log snapshots.
 
 mokutil replaces dump_system's ``efi-readvar`` loop: efi-readvar only reads
 Kernel-variables-that-happen-to-exist (silent when a database is unset,
