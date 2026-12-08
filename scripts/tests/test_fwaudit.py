@@ -94,14 +94,46 @@ esac
 FAKE_TPM_EVENTLOG = """#!/bin/sh
 case "$1" in
   --version) echo "tpm2_eventlog fake 5.7" ;;
-  *) echo "FAKE TPM EVENTLOG" ;;
+  *) cat <<'EOF'
+- EventNum: 1
+  PCRIndex: 0
+  EventType: EV_BIOS_DEBUG
+  Digests:
+  - AlgorithmId: sha1
+    Digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  EventSize: 1
+  Event:
+    String: "fake"
+pcrs:
+  sha1:
+    0  : 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    1  : 0xdddddddddddddddddddddddddddddddddddddddd
+    5  : 0x5555555555555555555555555555555555555555
+    9  : 0x9999999999999999999999999999999999999999
+  sha256:
+    0  : 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    9  : 0x9999999999999999999999999999999999999999999999999999999999999999
+EOF
+  ;;
 esac
 """
 
 FAKE_TPM_PCRREAD = """#!/bin/sh
 case "$1" in
   --version) echo "tpm2_pcrread fake 5.7" ;;
-  *) echo "FAKE TPM PCR" ;;
+  *) cat <<'EOF'
+  sha1:
+    0 : 0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    1 : 0xBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+    2 : 0x0000000000000000000000000000000000000000
+    3 : 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+    5 : 0x0000000000000000000000000000000000000000
+  sha256:
+    0 : 0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    1 : 0xCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC
+    2 : 0x0000000000000000000000000000000000000000000000000000000000000000
+EOF
+  ;;
 esac
 """
 
@@ -269,7 +301,7 @@ class CliEndToEndTest(FwauditTestCase):
         # each step logged exactly one delimiter pair
         for name in ("init", "collect-system-logs-before", "collect-dmi",
                      "collect-hardware", "collect-fwupd", "collect-tpm",
-                     "collect-system-logs-after"):
+                     "recompute-pcr", "collect-system-logs-after"):
             log = self.read_file("state/log/%s.log" % name)
             self.assertEqual(log.count("run %s ===" % name), 1, name)
             self.assertEqual(log.count("exit 0 ==="), 1, name)
@@ -345,9 +377,11 @@ class CliEndToEndTest(FwauditTestCase):
         # raw binary event log preserved verbatim, then parsed + pcr dump
         self.assertEqual(self.read_file("bios/tpm_eventlog.bin"),
                          "FAKE TPM EVENTLOG BIN\n")
-        self.assertEqual(self.read_file("bios/tpm_eventlog.txt"),
-                         "FAKE TPM EVENTLOG\n")
-        self.assertEqual(self.read_file("bios/tpm_pcr.txt"), "FAKE TPM PCR\n")
+        evlog = self.read_file("bios/tpm_eventlog.txt")
+        self.assertIn("pcrs:", evlog)
+        pcrs = self.read_file("bios/tpm_pcr.txt")
+        self.assertIn("sha1:", pcrs)
+        self.assertIn("sha256:", pcrs)
         # the historical tpm2.txt (tpm2_getcap dumps) is not reproduced
         self.assertFalse(os.path.exists(os.path.join(self.host_dir(), "bios", "tpm2.txt")))
         # TPM identity, extracted from properties-fixed (IFX => Infineon dTPM)
@@ -361,6 +395,25 @@ class CliEndToEndTest(FwauditTestCase):
                       self.read_file("state/log/collect-tpm.log"))
         self.assertFalse(os.path.exists(os.path.join(
             self.host_dir(), "state", "tpm2-properties.tmp")))
+
+    def test_recompute_pcr(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)  # mismatches never fail the step
+        report = self.read_file("bios/tpm_recompute.txt")
+        # per-PCR status lines, one per line, grouped by bank
+        self.assertEqual(
+            [ln.strip() for ln in report.splitlines()
+             if ln.strip() and ln.strip()[0].isdigit()],
+            # sha1: 0 match, 1 mismatch (BB vs DD), 2 empty, 3 empty (ones),
+            #       5 mismatch (replay defines it, live TPM is empty)
+            # sha256: 0 match, 1 mismatch (recomputed absent, empty in log),
+            #        2 empty
+            ["0 match", "1 mismatch", "2 empty", "3 empty", "5 mismatch",
+             "0 match", "1 mismatch (empty in log)", "2 empty"])
+        self.assertIn("sha1:", report)
+        self.assertIn("sha256:", report)
+        self.assertIn("recomputed", report)
 
     def test_collect_tpm_without_eventlog_fails(self):
         run_cli(["init"], self._root)
@@ -582,6 +635,83 @@ class TpmNatureTest(unittest.TestCase):
         self.assertIn("AMD — firmware TPM (AMD fTPM / PSP)", tpm_nature("AMD"))
         self.assertIn("unknown", tpm_nature("XXXX"))
         self.assertEqual(tpm_nature(""), "unknown")
+
+
+class PcrParseTest(unittest.TestCase):
+    def test_parse_pcr_file(self):
+        from fw_audit.steps.recompute_pcr import parse_pcr_file
+
+        text = ("  sha1:\n"
+                "    0 : 0xAA11\n"
+                "    10: 0xBB22\n"
+                "  sha256:\n"
+                "    3 : 0xCC33\n")
+        self.assertEqual(parse_pcr_file(text), {
+            "sha1": {0: "aa11", 10: "bb22"},
+            "sha256": {3: "cc33"},
+        })
+
+    def test_parse_eventlog_pcrs_ignores_earlier_sections(self):
+        from fw_audit.steps.recompute_pcr import parse_eventlog_pcrs
+
+        text = ('- EventNum: 1\n'
+                '  Event:\n'
+                '    String: "pcrs: not a section either"\n'
+                'pcrs:\n'
+                '  sha1:\n'
+                '    0  : 0xdeed\n'
+                'pcrs:\n'
+                '  sha1:\n'
+                '    0  : 0xbeef\n')
+        self.assertEqual(parse_eventlog_pcrs(text), {"sha1": {0: "beef"}})
+
+    def test_empty_digests(self):
+        from fw_audit.steps.recompute_pcr import is_empty
+
+        self.assertTrue(is_empty("0" * 40))
+        self.assertTrue(is_empty("f" * 64))
+        self.assertFalse(is_empty("0" * 39 + "1"))
+        self.assertFalse(is_empty(""))
+
+    def test_pcr_status_all_four_cases(self):
+        from fw_audit.steps.recompute_pcr import pcr_status
+        from fw_audit.steps.recompute_pcr import is_empty
+
+        zero = "0" * 40
+        ones = "f" * 40
+        a = "a" * 40
+        b = "b" * 40
+        # empty in eventlog, defined in live TPM -> the distinguishable
+        # empty-in-log mismatch (extended outside the boot event log)
+        self.assertEqual(pcr_status(a, None), "mismatch (empty in log)")
+        # defined in eventlog, empty in live TPM -> mismatch, never empty
+        self.assertEqual(pcr_status(zero, a), "mismatch")
+        self.assertEqual(pcr_status(ones, a), "mismatch")
+        # both agree nothing was measured -> empty
+        self.assertEqual(pcr_status(zero, None), "empty")
+        self.assertEqual(pcr_status(ones, None), "empty")
+        # values agree / disagree
+        self.assertEqual(pcr_status(a, a), "match")
+        self.assertEqual(pcr_status(a, b), "mismatch")
+        # sanity: pcr_status and is_empty agree on what "empty" means
+        self.assertTrue(is_empty(zero))
+        self.assertTrue(is_empty(ones))
+
+    def test_recompute_requires_collect_tpm(self):
+        from fw_audit.state import AuditError
+        from fw_audit.steps.recompute_pcr import recompute_pcr
+
+        import tempfile
+        from fw_audit.state import State
+        from fw_audit.dmi import DmiInfo
+
+        root = tempfile.mkdtemp(prefix="fwaudit-pcr-unit-")
+        self.addCleanup(shutil.rmtree, root)
+        st = State(root, DmiInfo("M", "P", "V", "B", "u"))
+        st.set_host(st.get_dmi())
+        st.ensure_dirs()
+        with self.assertRaises(AuditError):
+            recompute_pcr(st)
 
 
 class StateUnitTest(unittest.TestCase):

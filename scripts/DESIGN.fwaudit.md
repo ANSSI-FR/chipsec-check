@@ -10,13 +10,14 @@ record design notes as steps get added.
 
 ## 1. What exists today (scaffolding)
 
-- Seven steps, running in order: `init` (scaffolding: identity, tree,
+- Eight steps, running in order: `init` (scaffolding: identity, tree,
   manifest), `collect-system-logs-before` (system state at audit start),
   `collect-dmi` (the raw dmidecode dumps), `collect-hardware` (OS-visible
   hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd` (fwupd
-  devices / HSI / bios-settings), `collect-tpm` (TPM event log + PCRs), and
-  `collect-system-logs-after` (system state at audit end, incl. every boot
-  of the audit).
+  devices / HSI / bios-settings), `collect-tpm` (TPM event log + PCRs +
+  identity), `recompute-pcr` (diffs the event-log-replayed PCRs against the
+  live TPM), and `collect-system-logs-after` (system state at audit end,
+  incl. every boot of the audit).
 - CLI: `fwaudit init | status | next | run [STEP]`.
 - Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
   defaulting to `/srv`.
@@ -26,9 +27,9 @@ record design notes as steps get added.
   markers, append-only `state/log/<step>.log`.
 - Collected data: `hardware/` holds the dmidecode dumps and the
   lshw/lspci/lsusb/lscpu reference, `bios/` the fwupd dumps
-  (`fwupd-devices.*`, `fwupd-hsi.*`, `firmware-attributes.*`) and the TPM
-  artifacts (`tpm_eventlog.{bin,txt}`, `tpm_pcr.txt`, `tpm2-info.txt`),
-  and `logs/` the
+  (`fwupd-devices.*`, `fwupd-hsi.*`, `firmware-attributes.*`), the TPM
+  artifacts (`tpm_eventlog.{bin,txt}`, `tpm_pcr.txt`, `tpm2-info.txt`) and
+  the `tpm_recompute.txt` PCR diff, and `logs/` the
   `dmesg-before/after.txt` + `journal-before/after.txt` snapshots, the
   `journal-audit.txt` window, and per-tool version snapshots under
   `logs/versions/`.
@@ -268,6 +269,42 @@ remains in `state/log/collect-tpm.log` for forensics.  A TPM-less machine
 fails this step by design (the event log is absent), signalling a hardware
 finding rather than silently producing nothing.
 
+### The PCR recompute step
+
+`recompute-pcr` is the first *analysis* step (pure Python, no tools): it
+diffs the PCRs `tpm2_eventlog` recomputed by replaying the boot event log
+(the trailing ``pcrs:`` section of `tpm_eventlog.txt`) against the live
+values from `tpm_pcr.txt`, writes one line per PCR — ``empty``, ``match``
+or ``mismatch`` — to `bios/tpm_recompute.txt`, and **never fails on a
+mismatch**:
+
+```
+sha1:
+   0 match
+  10 mismatch (empty in log)  <- extended outside the boot event log (userspace)
+  11 empty
+  ...
+```
+
+- ``empty`` means *both* sides agree nothing was measured: a reset
+  (un-measured) PCR in the live TPM (all-zero digests *and* the all-ones
+  state some firmwares use for reserved PCRs, e.g. 17–22) **and** no
+  replay from the event log.  If the event log replayed a *value* into a
+  PCR that sits reset in the TPM, that is a ``mismatch`` (the boot log and
+  the TPM disagree), never ``empty``.
+- A non-empty live PCR with no replay (e.g. PCR 10, extended by the
+  userspace/systemd log) is reported as ``mismatch (empty in log)`` — still
+  a mismatch, but distinguishable from a plain ``mismatch`` where the event
+  log replayed a *different* value into the PCR.
+- Banks are handled per-file: a bank only in the live TPM yields
+  ``mismatch``/``empty`` (its recomputed values are missing); a bank only in
+  the event log is reported in the header (machines with only sha1 or only
+  sha256 defined are fine).
+- Mismatches are *expected* on PCRs extended by the userspace/systemd
+  event log (e.g. PCR 10), which `tpm2_eventlog` deliberately does not
+  replay — the report documents that so the analyst knows a ``mismatch``
+  is not necessarily a failure of the measurement chain.
+
 ## 5. CLI
 
 ```
@@ -307,6 +344,7 @@ scripts/
       collect_hardware.py  OS-visible hardware reference (lshw/lspci/…)
       collect_fwupd.py     fwupd devices / HSI / bios-settings
       collect_tpm.py       TPM event log + PCRs
+      recompute_pcr.py     diff eventlog-replayed vs live PCRs
       _system_logs.py  shared before/after logic (not a step)
       collect_system_logs_after.py  audit-end snapshot + journal window
   tests/

@@ -59,7 +59,8 @@ Step order: `init` (system identity, layout, manifest),
 `collect-dmi` (raw dmidecode dumps), `collect-hardware` (OS-visible
 hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd`
 (fwupd devices / HSI / bios-settings), `collect-tpm` (TPM event log +
-PCR values), `collect-system-logs-after` (system state at audit end,
+PCR values), `recompute-pcr` (diffs the event-log-replayed PCRs against
+the live TPM), `collect-system-logs-after` (system state at audit end,
 incl. every boot of the audit).
 
 Full design notes: see `DESIGN.fwaudit.md`.
@@ -99,6 +100,7 @@ collected *dumps* still come from dmidecode. With:
     tpm_eventlog.bin, tpm_eventlog.txt     # collect-tpm
     tpm_pcr.txt
     tpm2-info.txt          # TPM identity (vendor, discrete vs firmware)
+    tpm_recompute.txt      # recompute-pcr: event-log replay vs live PCRs
   logs/
     fwaudit.log             # append-only trace of everything printed to the terminal
     dmesg-before.txt, journal-before.txt   # audit start (collect-system-logs-before)
