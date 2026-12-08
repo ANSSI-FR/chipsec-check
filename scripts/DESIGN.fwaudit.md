@@ -10,7 +10,7 @@ record design notes as steps get added.
 
 ## 1. What exists today (scaffolding)
 
-- Twelve steps, running in order: `init` (scaffolding: identity, tree,
+- Thirteen steps, running in order: `init` (scaffolding: identity, tree,
   manifest), `collect-system-logs-before` (system state at audit start),
   `collect-dmi` (the raw dmidecode dumps), `collect-hardware` (OS-visible
   hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd` (fwupd
@@ -20,8 +20,9 @@ record design notes as steps get added.
   mirror of the runtime EFI variables), `collect-tpm` (TPM
   event log + PCRs + identity), `recompute-pcr` (diffs the
   event-log-replayed PCRs against the live TPM), `collect-chipsec`
-  (CHIPSEC platform security tests), and `collect-system-logs-after`
-  (system state at audit end, incl. every boot of the audit).
+  (CHIPSEC platform security tests), `dump-firmware` (raw SPI flash
+  image, Intel vs AMD path), and `collect-system-logs-after` (system
+  state at audit end, incl. every boot of the audit).
 - CLI: `fwaudit init | status | next | run [STEP]`.
 - Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
   defaulting to `/srv`.
@@ -36,8 +37,9 @@ record design notes as steps get added.
   (`HpSetup.txt`, when it names this host), a raw mirror of the runtime
   EFI variables under `efivars/`, the TPM
   artifacts (`tpm_eventlog.{bin,txt}`, `tpm_pcr.txt`, `tpm2-info.txt`),
-  the `tpm_recompute.txt` PCR diff and the CHIPSEC results
-  (`chipsec.txt`/`.json`), and `logs/` the
+  the `tpm_recompute.txt` PCR diff, the CHIPSEC results
+  (`chipsec.txt`/`.json`) and the raw firmware images (`spibios_*.bin`,
+  `dump-firmware`), and `logs/` the
   `dmesg-before/after.txt` + `journal-before/after.txt` snapshots, the
   `journal-audit.txt` window, and per-tool version snapshots under
   `logs/versions/`.
@@ -422,6 +424,39 @@ binary fails the step (rc 127 = packaging bug).  Producing an analysis
 warning from these results (unsupported platform, meaningful FAILs) is a
 later step.
 
+### The firmware dump step
+
+`dump-firmware` transposes the `dump_bios` SPI-flash dumps into `bios/`.
+The CPU family — recorded at `init` in the manifest's `cpu.vendor` (from
+`read_cpu_vendor()`, see `fw_audit/cpu.py`) — selects the path, because
+Intel and AMD expose their flash differently:
+
+```
+Intel:  chipsec_util -v spi dump bios/spibios_chipsec_v<ver>.bin
+AMD:    chipsec_util mem read 0xFF000000   0xFFFFFF   bios/spibios_16MB_v<ver>.bin
+        chipsec_util mem read 0xFD00000000 0x3FFFFFF  bios/spibios_64MB_v<ver>.bin
+```
+
+Commands, addresses and sizes are kept verbatim from dump_bios; the file
+names follow it too (mem2/mem3 renamed to their window sizes).  The two
+AMD `mem read` regions are the physical-memory windows where AMD maps
+the SPI flash (top of the 4 GB space, and the 40-bit MMIO hole).
+dump_bios's `dump-mtd-ifd.py` (the `/dev/mtd0` ``BIOS`` device is never
+exposed on AMD — broken in practice) and its useless 1 MB low-memory
+read (mem1) are deliberately dropped.  `chipsec_util -h` is probed into
+`logs/versions/`.  Everything runs as root with chipsec loading its own
+kernel module, exactly as in dump_bios.
+
+The images are *binary* dumps: the tools write the files themselves, so
+the commands never use `to_file` (which would overwrite the image with
+the tool's text output).  A dump exiting non-zero — or returning 0
+without producing a non-empty file — **fails the step** (a missed
+collection artifact), unlike chipsec_main's bitfield which is result
+data.  An unknown CPU vendor fails with a message rather than guessing a
+path.  The dump list is a pure function
+(`fw_audit/steps/dump_firmware.py::firmware_dumps(vendor, version, dest)`)
+so the transposition is pinned by unit tests.
+
 ## 5. CLI
 
 ```
@@ -466,6 +501,7 @@ scripts/
       collect_tpm.py       TPM event log + PCRs
       recompute_pcr.py     diff eventlog-replayed vs live PCRs
       collect_chipsec.py   CHIPSEC platform tests (bios/chipsec.txt/.json)
+      dump_firmware.py     raw SPI flash image (bios/spibios_*.bin; Intel/AMD)
       _secure_boot_keys.py  shared key-dump logic (not a step; reused by the
                             future custom_keys step)
       _system_logs.py  shared before/after logic (not a step)
@@ -577,3 +613,14 @@ can coexist with a directory called `fw_audit/` — same pattern as
     the binary is missing) and leaves the interpretation — warn on
     "Platform is not supported", surface meaningful FAILs — to a later
     analysis step.
+17. **dump-firmware** transposes dump_bios's SPI-flash dumps, selecting
+    Intel `spi dump` vs AMD two `mem read` regions (16 MB window at
+    0xFF000000, 64 MB at 0xFD00000000 — named after their window sizes)
+    by the init-recorded `cpu.vendor`.  `dump-mtd-ifd.py` and the 1 MB
+    low read of dump_bios are dropped: the MTD ``BIOS`` device is never
+    exposed on AMD in practice, and 1 MB is useless.  A dump that fails
+    or produces nothing fails the step (these are binary dumps, so
+    `to_file` is never used).  Not transposed from dump_bios:
+    `dmesg -n 1` (suppresses the kernel console — a live-host side
+    effect, not a collection) and `ls -lsth` (the produced dumps are
+    listed with sizes in the step log instead).

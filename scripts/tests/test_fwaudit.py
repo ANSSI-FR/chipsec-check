@@ -12,6 +12,7 @@ import shutil
 import stat
 import tempfile
 import unittest
+from pathlib import Path
 
 from fw_audit import registry
 from fw_audit.cli import main as cli_main
@@ -193,6 +194,19 @@ echo "[CHIPSEC] fake chipsec_main transcript"
 exit "${FAKE_CHIPSEC_RC:-0}"
 """
 
+FAKE_CHIPSEC_UTIL = """#!/bin/sh
+# fake chipsec_util: -h probes the version; otherwise the last argument is
+# the output file (spi dump <file> | mem read <addr> <size> <file>).
+if [ "$1" = "-h" ]; then
+  echo "[CHIPSEC] Version  : 2.10.0"
+  exit 0
+fi
+out=""
+for a in "$@"; do out="$a"; done
+echo "FAKE CHIPSEC UTIL $*" > "$out"
+exit 0
+"""
+
 
 def run_cli(argv, root):
     """Run the CLI against ``root``; returns (rc, stdout, stderr)."""
@@ -298,7 +312,8 @@ class FwauditTestCase(unittest.TestCase):
                            ("tpm2_pcrread", FAKE_TPM_PCRREAD),
                            ("tpm2_getcap", FAKE_TPM_GETCAP),
                            ("mokutil", FAKE_MOKUTIL),
-                           ("chipsec_main", FAKE_CHIPSEC_MAIN)): 
+                           ("chipsec_main", FAKE_CHIPSEC_MAIN),
+                           ("chipsec_util", FAKE_CHIPSEC_UTIL)): 
             fake = os.path.join(cls._bindir, name)
             with open(fake, "w") as fh:
                 fh.write(code)
@@ -386,6 +401,7 @@ class CliEndToEndTest(FwauditTestCase):
                      "collect-secure-boot-keys", "collect-hp-attributes",
                      "collect-efivars", "collect-tpm",
                      "recompute-pcr", "collect-chipsec",
+                     "dump-firmware",
                      "collect-system-logs-after"):
             log = self.read_file("state/log/%s.log" % name)
             self.assertEqual(log.count("run %s ===" % name), 1, name)
@@ -638,6 +654,53 @@ class CliEndToEndTest(FwauditTestCase):
         rc, out, err = run_cli(["run", "collect-chipsec", "--force"], self._root)
         self.assertEqual(rc, 127)                  # mkosi packaging bug
 
+    # -- dump-firmware --------------------------------------------------------
+
+    def _amd_cpuinfo(self):
+        path = tempfile.NamedTemporaryFile(prefix="fwaudit-cpu-amd-",
+                                           suffix=".info", delete=False)
+        path.write(b"vendor_id\t: AuthenticAMD\n")
+        path.close()
+        self.addCleanup(os.unlink, path.name)
+        return path.name
+
+    def test_run_dumps_firmware_intel(self):
+        # the fixture's cpu.vendor is Intel (GenuineIntel): spi dump path
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        image = "bios/spibios_chipsec_vR1CET85W(1.54).bin"
+        self.assertIn("FAKE CHIPSEC UTIL -v spi dump",
+                      self.read_file(image))
+
+    def test_run_dumps_firmware_amd(self):
+        # AuthenticAMD: the two big physical-memory SPI flash windows only
+        old_cpu = os.environ.get("FWAUDIT_CPUINFO")
+        os.environ["FWAUDIT_CPUINFO"] = self._amd_cpuinfo()
+        self.addCleanup(_pop_env, "FWAUDIT_CPUINFO", old_cpu)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        base = "bios/spibios_%s_vR1CET85W(1.54).bin"
+        self.assertIn("FAKE CHIPSEC UTIL mem read 0xFF000000 0xFFFFFF",
+                      self.read_file(base % "16MB"))
+        self.assertIn("FAKE CHIPSEC UTIL mem read 0xFD00000000 0x3FFFFFF",
+                      self.read_file(base % "64MB"))
+        # the 1 MB low read and the MTD dump are gone from the AMD path
+        for gone in ("bios/spibios_mtd_vR1CET85W(1.54).bin",
+                     "bios/spibios_chipsec_mem1_vR1CET85W(1.54).bin",
+                     "logs/versions/dump-mtd-ifd.py.txt"):
+            self.assertFalse(os.path.exists(os.path.join(self.host_dir(), gone)),
+                             gone)
+
+    def test_dump_firmware_missing_chipsec_hard_fails(self):
+        run_cli(["init"], self._root)
+        os.environ["PATH"] = self._hpsetup_dir     # no chipsec_util anywhere
+        self.addCleanup(os.environ.__setitem__, "PATH",
+                        self._bindir + os.pathsep + self._old_path)
+        rc, out, err = run_cli(["run", "dump-firmware", "--force"], self._root)
+        self.assertEqual(rc, 127)                  # mkosi packaging bug
+
     def test_collect_tpm_without_eventlog_fails(self):
         run_cli(["init"], self._root)
         os.environ["FWAUDIT_TPM_EVENTLOG"] = "/nonexistent/tpm/eventlog"
@@ -667,6 +730,7 @@ class CliEndToEndTest(FwauditTestCase):
             "mokutil": ("--version", "mokutil fake 0.7.2\n"),
             "chipsec_main": ("-h", "[CHIPSEC] Version  : 2.10.0\n"
                                     "usage: chipsec_main [options]\n"),
+            "chipsec_util": ("-h", "[CHIPSEC] Version  : 2.10.0\n"),
         }.items():
             self.assertEqual(self.read_file("logs/versions/%s.txt" % binary),
                              "$ %s %s\n%s" % (binary, param, version))
@@ -892,6 +956,41 @@ class CpuVendorTest(unittest.TestCase):
         path = self.temp_cpuinfo(b"processor\t: 0\nmodel name\t: x\n")
         with self.assertRaises(CpuError):
             read_cpu_vendor(path)
+
+
+class FirmwarePlanTest(unittest.TestCase):
+    def plan(self, vendor):
+        from fw_audit.steps.dump_firmware import firmware_dumps
+        return firmware_dumps(vendor, "R1CET85W(1.54)", Path("/bios"))
+
+    def test_intel_single_spi_dump(self):
+        argv, path = self.plan("Intel")[0]
+        # the exact dump_bios Intel command line, filenames included
+        self.assertEqual(argv, ["chipsec_util", "-v", "spi", "dump",
+                                "/bios/spibios_chipsec_vR1CET85W(1.54).bin"])
+        self.assertEqual(path, Path(
+            "/bios/spibios_chipsec_vR1CET85W(1.54).bin"))
+
+    def test_amd_two_big_mem_reads(self):
+        # the two physical-memory SPI windows only; the useless 1 MB low read
+        # and the never-working MTD dump are deliberately not reproduced
+        plan = self.plan("AMD")
+        self.assertEqual(len(plan), 2)
+        for (argv, path), name, addr, size in zip(
+                plan,
+                ("16MB", "64MB"),
+                ("0xFF000000", "0xFD00000000"),
+                ("0xFFFFFF", "0x3FFFFFF")):
+            self.assertEqual(
+                argv,
+                ["chipsec_util", "mem", "read", addr, size,
+                 "/bios/spibios_%s_vR1CET85W(1.54).bin" % name])
+            self.assertEqual(
+                path, Path("/bios/spibios_%s_vR1CET85W(1.54).bin" % name))
+
+    def test_unknown_vendor_rejected(self):
+        with self.assertRaises(ValueError):
+            self.plan("HygonGenuine")
 
 
 class SecureBootKeysUnitTest(FwauditTestCase):
