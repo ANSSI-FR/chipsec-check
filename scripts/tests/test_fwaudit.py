@@ -158,6 +158,22 @@ echo "TPM_PT_FIRMWARE_VERSION_2:"
 echo "  raw: 0x2"
 """
 
+FAKE_MOKUTIL = """#!/bin/sh
+case "$1" in
+  --version) echo "mokutil fake 0.7.2" ;;
+  -l)
+    case "$2" in
+      -a) echo "FAKE MOKUTIL SUMMARY" ;;
+      --pk) echo "FAKE MOKUTIL PK" ;;
+      --kek) echo "FAKE MOKUTIL KEK" ;;
+      --db) echo "FAKE MOKUTIL DB" ;;
+      --dbx) echo "FAKE MOKUTIL DBX" ;;
+      --mok) echo "FAKE MOKUTIL MOK" ;;
+      --mokx) echo "FAKE MOKUTIL MOKX" ;;
+    esac ;;
+esac
+"""
+
 
 def run_cli(argv, root):
     """Run the CLI against ``root``; returns (rc, stdout, stderr)."""
@@ -230,7 +246,8 @@ class FwauditTestCase(unittest.TestCase):
                            ("fwupdmgr", FAKE_FWUPDMGR),
                            ("tpm2_eventlog", FAKE_TPM_EVENTLOG),
                            ("tpm2_pcrread", FAKE_TPM_PCRREAD),
-                           ("tpm2_getcap", FAKE_TPM_GETCAP)): 
+                           ("tpm2_getcap", FAKE_TPM_GETCAP),
+                           ("mokutil", FAKE_MOKUTIL)): 
             fake = os.path.join(cls._bindir, name)
             with open(fake, "w") as fh:
                 fh.write(code)
@@ -314,7 +331,8 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertTrue(os.path.exists(os.path.join(host, "state/done/collect-dmi")))
         # each step logged exactly one delimiter pair
         for name in ("init", "collect-system-logs-before", "collect-dmi",
-                     "collect-hardware", "collect-fwupd", "collect-tpm",
+                     "collect-hardware", "collect-fwupd",
+                     "collect-secure-boot-keys", "collect-tpm",
                      "recompute-pcr", "collect-system-logs-after"):
             log = self.read_file("state/log/%s.log" % name)
             self.assertEqual(log.count("run %s ===" % name), 1, name)
@@ -383,6 +401,20 @@ class CliEndToEndTest(FwauditTestCase):
                          "FAKE FWUPD BIOS SETTINGS\n")
         self.assertEqual(self.read_file("bios/firmware-attributes.json"),
                          '{"BiosSettings":[]}\n')
+
+    def test_run_collects_secure_boot_keys(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        # factory keys: one mokutil -l --<key> listing per key, plus the
+        # -l -a --short summary (mokutil replaces dump_system's efi-readvar)
+        for name, key in {"pk": "PK", "kek": "KEK", "db": "DB", "dbx": "DBX",
+                          "mok": "MOK", "mokx": "MOKX"}.items():
+            self.assertEqual(
+                self.read_file("bios/factory_keys/%s.txt" % name),
+                "FAKE MOKUTIL %s\n" % key, name)
+        self.assertEqual(self.read_file("bios/factory_keys/summary.txt"),
+                         "FAKE MOKUTIL SUMMARY\n")
 
     def test_run_collects_tpm(self):
         run_cli(["init"], self._root)
@@ -455,6 +487,7 @@ class CliEndToEndTest(FwauditTestCase):
             "tpm2_eventlog": ("--version", "tpm2_eventlog fake 5.7\n"),
             "tpm2_pcrread": ("--version", "tpm2_pcrread fake 5.7\n"),
             "tpm2_getcap": ("--version", "tpm2_getcap fake 5.7\n"),
+            "mokutil": ("--version", "mokutil fake 0.7.2\n"),
         }.items():
             self.assertEqual(self.read_file("logs/versions/%s.txt" % binary),
                              "$ %s %s\n%s" % (binary, param, version))
@@ -680,6 +713,28 @@ class CpuVendorTest(unittest.TestCase):
         path = self.temp_cpuinfo(b"processor\t: 0\nmodel name\t: x\n")
         with self.assertRaises(CpuError):
             read_cpu_vendor(path)
+
+
+class SecureBootKeysUnitTest(FwauditTestCase):
+    def test_collect_keys_dest_dir_is_parametric(self):
+        # the future custom-keys step reuses collect_keys with its own dest
+        from fw_audit.dmi import DmiInfo
+        from fw_audit.state import State
+        from fw_audit.steps._secure_boot_keys import KEYS, collect_keys
+
+        root = tempfile.mkdtemp(prefix="fwaudit-keys-unit-")
+        self.addCleanup(shutil.rmtree, root)
+        st = State(root, DmiInfo("M", "P", "V", "B", "u"))
+        st.set_host(st.get_dmi())
+        st.ensure_dirs()
+        dest = st.bios_dir / "custom_keys"   # not bios/factory_keys
+        rc = collect_keys(st, "collect-custom-keys", dest)
+        self.assertEqual(rc, 0)
+        for key in KEYS:
+            self.assertEqual((dest / ("%s.txt" % key)).read_text(),
+                             "FAKE MOKUTIL %s\n" % key.upper(), key)
+        self.assertEqual((dest / "summary.txt").read_text(),
+                         "FAKE MOKUTIL SUMMARY\n")
 
 
 class TpmNatureTest(unittest.TestCase):

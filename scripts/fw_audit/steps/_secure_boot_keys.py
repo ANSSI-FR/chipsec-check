@@ -1,0 +1,46 @@
+"""Shared logic for the secure-boot-keys collection steps.
+
+Dumps the UEFI Secure Boot key databases the machine currently boots with
+into a destination directory: one ``mokutil -l --<key>`` listing per key
+(pk/kek/db/dbx/mok/mokx) plus the ``mokutil -l -a --short`` summary, which
+cross-references each key with its human-readable certificate name.
+
+``collect-secure-boot-keys`` saves them under ``bios/factory_keys/``; a
+later step re-runs the same collection *after* enrolling custom keys,
+saving to ``bios/custom_keys/`` so the factory-vs-custom comparison is
+mechanical.  Keeping the per-key dump here (not in the step modules) is
+what lets both share it, mirroring ``_system_logs.py`` for the before/after
+log snapshots.
+
+mokutil replaces dump_system's ``efi-readvar`` loop: efi-readvar only reads
+Kernel-variables-that-happen-to-exist (silent when a database is unset,
+missing entirely from the historical mkosi image) whereas mokutil also
+surfaces the shim MOK/MOKX store, and ``--short`` names the certificates.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from ..state import State
+from ..versions import log_version
+
+#: The Secure Boot key databases, as mokutil spells them (file = <key>.txt).
+KEYS = ("pk", "kek", "db", "dbx", "mok", "mokx")
+
+
+def collect_keys(state: State, step: str, dest_dir: Path) -> int:
+    """Dump every key list plus the summary into ``dest_dir``.
+
+    Collected files: ``<dest_dir>/{pk,kek,db,dbx,mok,mokx}.txt`` from
+    ``mokutil -l --<KEY>`` and ``<dest_dir>/summary.txt`` from
+    ``mokutil -l -a --short``.  Returns the combined exit code.
+    """
+    log_version(state, "mokutil")
+    rc = 0
+    for key in KEYS:
+        rc |= state.run_cmd(step, ["mokutil", "-l", "--" + key],
+                            to_file=dest_dir / (key + ".txt"))
+    rc |= state.run_cmd(step, ["mokutil", "-l", "-a", "--short"],
+                        to_file=dest_dir / "summary.txt")
+    return rc

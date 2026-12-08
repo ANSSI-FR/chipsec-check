@@ -10,11 +10,12 @@ record design notes as steps get added.
 
 ## 1. What exists today (scaffolding)
 
-- Eight steps, running in order: `init` (scaffolding: identity, tree,
+- Nine steps, running in order: `init` (scaffolding: identity, tree,
   manifest), `collect-system-logs-before` (system state at audit start),
   `collect-dmi` (the raw dmidecode dumps), `collect-hardware` (OS-visible
   hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd` (fwupd
-  devices / HSI / bios-settings), `collect-tpm` (TPM event log + PCRs +
+  devices / HSI / bios-settings), `collect-secure-boot-keys` (the Secure
+  Boot key databases, via mokutil), `collect-tpm` (TPM event log + PCRs +
   identity), `recompute-pcr` (diffs the event-log-replayed PCRs against the
   live TPM), and `collect-system-logs-after` (system state at audit end,
   incl. every boot of the audit).
@@ -27,7 +28,8 @@ record design notes as steps get added.
   markers, append-only `state/log/<step>.log`.
 - Collected data: `hardware/` holds the dmidecode dumps and the
   lshw/lspci/lsusb/lscpu reference, `bios/` the fwupd dumps
-  (`fwupd-devices.*`, `fwupd-hsi.*`, `firmware-attributes.*`), the TPM
+  (`fwupd-devices.*`, `fwupd-hsi.*`, `firmware-attributes.*`), the Secure
+  Boot key databases under `factory_keys/`, the TPM
   artifacts (`tpm_eventlog.{bin,txt}`, `tpm_pcr.txt`, `tpm2-info.txt`) and
   the `tpm_recompute.txt` PCR diff, and `logs/` the
   `dmesg-before/after.txt` + `journal-before/after.txt` snapshots, the
@@ -235,6 +237,30 @@ Only assigned textual names differ from dump_system (`fwupd.txt`→
 firmware attributes (`/sys/class/firmware-attributes`) is deliberately left
 out — it overlaps with the fwsetup tool and belongs to a dedicated step.
 
+### The secure-boot keys step
+
+`collect-secure-boot-keys` dumps the Secure Boot key databases into
+`bios/factory_keys/`: one `mokutil -l --<key>` listing per database, plus
+the `mokutil -l -a --short` summary that names each certificate:
+
+```
+bios/factory_keys/{pk,kek,db,dbx,mok,mokx}.txt   (mokutil -l --<key>)
+bios/factory_keys/summary.txt                    (mokutil -l -a --short)
+```
+
+It replaces dump_system's `efi-readvar` loop: `efi-readvar` was missing
+from the historical image (the debug logs show `command not found` for
+every key) and only lists variables the kernel happens to expose, missing
+the shim MokList store entirely.  `mokutil` reads the UEFI variables
+(PK/KEK/db/dbx) *and* the EFI MOK store (MOK/MOKX) in one tool, so the
+picture is complete even on Mok-booted machines.
+
+The per-database dump lives in `fw_audit/steps/_secure_boot_keys.py`
+(`collect_keys(state, step, dest_dir)`), not in the step module, so a
+later step can re-run the identical collection *after* enrolling custom
+keys and save to `bios/custom_keys/` — the factory-vs-custom comparison
+then reduces to diffing the two directories.
+
 ### The TPM step
 
 `collect-tpm` stores the attestation-relevant TPM data under `bios/`: the
@@ -345,8 +371,11 @@ scripts/
       collect_dmi.py  dmidecode dumps
       collect_hardware.py  OS-visible hardware reference (lshw/lspci/…)
       collect_fwupd.py     fwupd devices / HSI / bios-settings
+      collect_secure_boot_keys.py  Secure Boot key databases (mokutil, factory_keys/)
       collect_tpm.py       TPM event log + PCRs
       recompute_pcr.py     diff eventlog-replayed vs live PCRs
+      _secure_boot_keys.py  shared key-dump logic (not a step; reused by the
+                            future custom_keys step)
       _system_logs.py  shared before/after logic (not a step)
       collect_system_logs_after.py  audit-end snapshot + journal window
   tests/
@@ -422,3 +451,10 @@ can coexist with a directory called `fw_audit/` — same pattern as
     journalctl in the `-before` phase only.  Note: `--version` is not
     universal — `lshw` only answers single-dash `-version`, and `--version`
     prints its full help text and exits 1 (verified against the man page).
+13. **Secure-boot keys**: `collect-secure-boot-keys` uses `mokutil -l --<key>`
+    per database (pk/kek/db/dbx/mok/mokx) plus `mokutil -l -a --short` into
+    `bios/factory_keys/` instead of dump_system's `efi-readvar` loop (absent
+    from the historical image, and blind to the shim MokList anyway).  The
+    per-database dump is shared (`fw_audit/steps/_secure_boot_keys.py::
+    collect_keys(…, dest_dir)`), so a future `collect-custom-keys` step can
+    dump the same data into `bios/custom_keys/` after enrolling our own keys.
