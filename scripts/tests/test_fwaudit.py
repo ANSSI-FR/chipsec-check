@@ -67,6 +67,19 @@ case "$1" in
 esac
 """
 
+FAKE_FWUPDMGR = """#!/bin/sh
+json=no
+[ "$2" = "--json" ] && json=yes
+case "$1" in
+  get-devices)
+    [ "$json" = yes ] && echo '{"Devices":[]}' || echo "FAKE FWUPD DEVICES" ;;
+  security)
+    [ "$json" = yes ] && echo '{"Hsi":{}}' || echo "FAKE FWUPD HSI" ;;
+  get-bios-settings)
+    [ "$json" = yes ] && echo '{"BiosSettings":[]}' || echo "FAKE FWUPD BIOS SETTINGS" ;;
+esac
+"""
+
 
 def run_cli(argv, root):
     """Run the CLI against ``root``; returns (rc, stdout, stderr)."""
@@ -114,7 +127,8 @@ class FwauditTestCase(unittest.TestCase):
                            ("lshw", FAKE_LSHW),
                            ("lsusb", FAKE_LSUSB),
                            ("lspci", FAKE_LSPCI),
-                           ("lscpu", FAKE_LSCPU)):
+                           ("lscpu", FAKE_LSCPU),
+                           ("fwupdmgr", FAKE_FWUPDMGR)): 
             fake = os.path.join(cls._bindir, name)
             with open(fake, "w") as fh:
                 fh.write(code)
@@ -195,7 +209,8 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertTrue(os.path.exists(os.path.join(host, "state/done/collect-dmi")))
         # each step logged exactly one delimiter pair
         for name in ("init", "collect-system-logs-before", "collect-dmi",
-                     "collect-hardware", "collect-system-logs-after"):
+                     "collect-hardware", "collect-fwupd",
+                     "collect-system-logs-after"):
             log = self.read_file("state/log/%s.log" % name)
             self.assertEqual(log.count("run %s ===" % name), 1, name)
             self.assertEqual(log.count("exit 0 ==="), 1, name)
@@ -247,6 +262,22 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(self.read_file("hardware/lspci-vmm.txt"),
                          "FAKE LSPCI VMM\n")
         self.assertEqual(self.read_file("hardware/lsusb-tv.txt"), "FAKE LSUSB TV\n")
+
+    def test_run_collects_fwupd(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        # text dumps + --json variants, all under bios/
+        self.assertEqual(self.read_file("bios/fwupd-devices.txt"),
+                         "FAKE FWUPD DEVICES\n")
+        self.assertEqual(self.read_file("bios/fwupd-devices.json"),
+                         '{"Devices":[]}\n')
+        self.assertEqual(self.read_file("bios/fwupd-hsi.txt"), "FAKE FWUPD HSI\n")
+        self.assertEqual(self.read_file("bios/fwupd-hsi.json"), '{"Hsi":{}}\n')
+        self.assertEqual(self.read_file("bios/firmware-attributes.txt"),
+                         "FAKE FWUPD BIOS SETTINGS\n")
+        self.assertEqual(self.read_file("bios/firmware-attributes.json"),
+                         '{"BiosSettings":[]}\n')
 
     def test_fwaudit_log_is_append_only(self):
         run_cli(["init"], self._root)

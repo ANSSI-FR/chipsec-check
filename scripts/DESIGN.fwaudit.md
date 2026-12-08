@@ -10,12 +10,12 @@ record design notes as steps get added.
 
 ## 1. What exists today (scaffolding)
 
-- Five steps, running in order: `init` (scaffolding: identity, tree,
+- Six steps, running in order: `init` (scaffolding: identity, tree,
   manifest), `collect-system-logs-before` (system state at audit start),
   `collect-dmi` (the raw dmidecode dumps), `collect-hardware` (OS-visible
-  hardware reference: lshw/lspci/lsusb/lscpu), and
-  `collect-system-logs-after` (system state at audit end, incl. every boot of
-  the audit).
+  hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd` (fwupd
+  devices / HSI / bios-settings), and `collect-system-logs-after` (system
+  state at audit end, incl. every boot of the audit).
 - CLI: `fwaudit init | status | next | run [STEP]`.
 - Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
   defaulting to `/srv`.
@@ -23,10 +23,11 @@ record design notes as steps get added.
   host directory derived from it.
 - State machine: `state/current` (next step or `done`), `state/done/<step>`
   markers, append-only `state/log/<step>.log`.
-- Collected data: `hardware/dmidecode.{bin,txt}` plus `hardware/lshw.*`,
-  `hardware/lsusb.txt`, `hardware/lspci*.txt`, `hardware/lscpu.*`, and under
-  `logs/` the `dmesg-before/after.txt` + `journal-before/after.txt`
-  snapshots plus the `journal-audit.txt` window.
+- Collected data: `hardware/` holds the dmidecode dumps and the
+  lshw/lspci/lsusb/lscpu reference, `bios/` the fwupd dumps
+  (`fwupd-devices.*`, `fwupd-hsi.*`, `firmware-attributes.*`), and `logs/`
+  the `dmesg-before/after.txt` + `journal-before/after.txt` snapshots plus
+  the `journal-audit.txt` window.
 
 ## 2. Host directory (matches dump_system/dump_bios)
 
@@ -210,6 +211,23 @@ test inputs — analysis tools read them, nothing executes them.
   would hide an incomplete reference.  A missing tool is a packaging bug to
   fix in the mkosi image, not something to paper over at audit time.
 
+### The fwupd step
+
+`collect-fwupd` dumps fwupd's view of the firmware into `bios/`: the three
+subcommands dump_system ran, each with its `--json` machine-readable
+variant:
+
+```
+bios/fwupd-devices.txt,      bios/fwupd-devices.json      (get-devices)
+bios/fwupd-hsi.txt,          bios/fwupd-hsi.json          (security)
+bios/firmware-attributes.txt, bios/firmware-attributes.json (get-bios-settings)
+```
+
+Only assigned textual names differ from dump_system (`fwupd.txt`→
+`fwupd-devices.txt`, `hsi.txt`→`fwupd-hsi.txt`); the sysfs side of the
+firmware attributes (`/sys/class/firmware-attributes`) is deliberately left
+out — it overlaps with the fwsetup tool and belongs to a dedicated step.
+
 ## 5. CLI
 
 ```
@@ -246,6 +264,7 @@ scripts/
       collect_system_logs_before.py  audit-start dmesg/journal snapshot
       collect_dmi.py  dmidecode dumps
       collect_hardware.py  OS-visible hardware reference (lshw/lspci/…)
+      collect_fwupd.py     fwupd devices / HSI / bios-settings
       _system_logs.py  shared before/after logic (not a step)
       collect_system_logs_after.py  audit-end snapshot + journal window
   tests/
@@ -304,3 +323,10 @@ can coexist with a directory called `fw_audit/` — same pattern as
     reference is never silent.  A missing tool is a mkosi image packaging
     bug to fix there (the image already ships lshw, pciutils, usbutils,
     util-linux, tpm2-tools).
+11. **Future fwupd subcommands** (suggested, not collected): `fwupdmgr
+    --version` (tool context; dump_system appended it to `hsi.txt`),
+    `get-updates` (available firmware updates), `get-history` (update
+    history), `get-approved-firmware` (approved update hashes) and
+    `get-plugins`.  A future step also owns the raw
+    `/sys/class/firmware-attributes` sysfs copy (overlaps with the fwsetup
+    tool).

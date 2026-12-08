@@ -57,7 +57,8 @@ hardware/firmware data and results for analysis and error reporting.
 Steps so far: `init` (system identity, layout, manifest),
 `collect-system-logs-before` (system state at audit start),
 `collect-dmi` (raw dmidecode dumps), `collect-hardware` (OS-visible
-hardware reference: lshw/lspci/lsusb/lscpu), `collect-system-logs-after`
+hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd`
+(fwupd devices / HSI / bios-settings), `collect-system-logs-after`
 (system state at audit end, incl. every boot of the audit).
 
 Full design notes: see `DESIGN.fwaudit.md`.
@@ -91,6 +92,9 @@ collected *dumps* still come from dmidecode. With:
     lspci.txt, lspci-verbose.txt, lspci-vmm.txt
     lscpu.txt, lscpu.json
   bios/                     # fwupd, keys, efivars, firmware-attributes, …
+    fwupd-devices.txt, fwupd-devices.json   # collect-fwupd
+    fwupd-hsi.txt, fwupd-hsi.json
+    firmware-attributes.txt, firmware-attributes.json
   logs/
     fwaudit.log             # append-only trace of everything printed to the terminal
     dmesg-before.txt, journal-before.txt   # audit start (collect-system-logs-before)
