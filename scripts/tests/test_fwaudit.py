@@ -206,6 +206,17 @@ class FwauditTestCase(unittest.TestCase):
         os.environ["FWAUDIT_TPM_EVENTLOG"] = cls._eventlog.name
         cls.addClassCleanup(_pop_env, "FWAUDIT_TPM_EVENTLOG", cls._old_evlog)
 
+        # init also snapshots the CPU family from /proc/cpuinfo
+        cls._cpuinfo = tempfile.NamedTemporaryFile(prefix="fwaudit-cpu-",
+                                                   suffix=".info", delete=False)
+        cls._cpuinfo.write(b"processor\t: 0\n"
+                           b"vendor_id\t: GenuineIntel\n")
+        cls._cpuinfo.close()
+        cls.addClassCleanup(os.unlink, cls._cpuinfo.name)
+        cls._old_cpu = os.environ.get("FWAUDIT_CPUINFO")
+        os.environ["FWAUDIT_CPUINFO"] = cls._cpuinfo.name
+        cls.addClassCleanup(_pop_env, "FWAUDIT_CPUINFO", cls._old_cpu)
+
         # collect-dmi dumps (dmidecode --dump-bin / full text)
         cls._bindir = tempfile.mkdtemp(prefix="fwaudit-bin-")
         cls.addClassCleanup(shutil.rmtree, cls._bindir)
@@ -271,6 +282,9 @@ class CliEndToEndTest(FwauditTestCase):
         m = self.manifest()
         self.assertEqual(m["dmi"]["manufacturer"], "LENOVO")
         self.assertEqual(m["dmi"]["bios_version"], "R1CET85W(1.54)")
+        # the CPU family is recorded for the future chipsec steps
+        self.assertEqual(m["cpu"], {"vendor_id": "GenuineIntel",
+                                    "vendor": "Intel"})
         # system-uuid is part of the identity but NOT of the directory path
         self.assertEqual(m["dmi"]["system_uuid"],
                          "8aaaa84c-3295-11b2-a85c-9edb9747a380")
@@ -622,6 +636,50 @@ class StateMachineTest(FwauditTestCase):
         st = self.state()
         self.assertFalse(st.is_done("test-fail"))
         self.assertEqual(st.current(), "test-fail")  # retryable
+
+
+class CpuVendorTest(unittest.TestCase):
+    def temp_cpuinfo(self, text):
+        path = tempfile.NamedTemporaryFile(prefix="fwaudit-cpu-",
+                                           suffix=".info", delete=False)
+        path.write(text)
+        path.close()
+        self.addCleanup(os.unlink, path.name)
+        return path.name
+
+    def test_reads_intel(self):
+        from fw_audit.cpu import read_cpu_vendor
+
+        path = self.temp_cpuinfo(b"processor\t: 0\nvendor_id\t: GenuineIntel\n")
+        self.assertEqual(read_cpu_vendor(path),
+                         {"vendor_id": "GenuineIntel", "vendor": "Intel"})
+
+    def test_reads_amd(self):
+        from fw_audit.cpu import read_cpu_vendor
+
+        path = self.temp_cpuinfo(b"vendor_id\t: AuthenticAMD\n")
+        self.assertEqual(read_cpu_vendor(path),
+                         {"vendor_id": "AuthenticAMD", "vendor": "AMD"})
+
+    def test_unknown_vendor_id_kept_verbatim(self):
+        from fw_audit.cpu import read_cpu_vendor
+
+        path = self.temp_cpuinfo(b"vendor_id\t: HygonGenuine\n")
+        self.assertEqual(read_cpu_vendor(path),
+                         {"vendor_id": "HygonGenuine", "vendor": None})
+
+    def test_missing_file_raises(self):
+        from fw_audit.cpu import CpuError, read_cpu_vendor
+
+        with self.assertRaises(CpuError):
+            read_cpu_vendor("/nonexistent/cpuinfo")
+
+    def test_no_vendor_id_raises(self):
+        from fw_audit.cpu import CpuError, read_cpu_vendor
+
+        path = self.temp_cpuinfo(b"processor\t: 0\nmodel name\t: x\n")
+        with self.assertRaises(CpuError):
+            read_cpu_vendor(path)
 
 
 class TpmNatureTest(unittest.TestCase):

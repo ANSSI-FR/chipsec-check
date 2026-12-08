@@ -62,11 +62,13 @@ share the same `srv/` namespace without collision.
 
 ## 3. State
 
-- `state/manifest.json` — snapshot of the machine identity (`dmi` dict of the
-  five identity strings: manufacturer, product, system-version, bios-version,
-  system-uuid), root, host path, `created`/`updated` timestamps, fwaudit
-  version.  Written by `init`, refreshed on `--force` re-runs (keeping
-  `created`).
+- `state/manifest.json` — snapshot of the machine identity: the `dmi` dict of
+  the five identity strings (manufacturer, product, system-version,
+  bios-version, system-uuid) plus `cpu` = `{vendor_id, vendor}` from the first
+  `/proc/cpuinfo` processor block (`GenuineIntel`→`Intel`, `AuthenticAMD`→
+  `AMD`; other ids kept verbatim with `vendor` null) for the future chipsec
+  steps; root, host path, `created`/`updated` timestamps, fwaudit version.
+  Written by `init`, refreshed on `--force` re-runs (keeping `created`).
 - `state/current` — name of the *next* step to run; `done` when the audit is
   finished.  Missing = audit not started yet.
 - `state/done/<step>` — completion markers (timestamps).  `current` is the

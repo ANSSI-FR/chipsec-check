@@ -108,7 +108,7 @@ collected *dumps* still come from dmidecode. With:
     journal-audit.txt, journal-boots.txt   # every boot of the audit in one place
     versions/<tool>.txt    # version of each collection tool that produced the dumps
   state/
-    manifest.json           # machine identity snapshot incl. system-uuid (written at init)
+    manifest.json           # machine identity snapshot (dmi + cpu family), written at init
     current                 # next step to run ("done" when finished)
     done/<step>             # completion markers
     log/<step>.log          # append-only per-step output

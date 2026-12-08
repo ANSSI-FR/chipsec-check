@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import __version__
+from .cpu import read_cpu_vendor
 from .dmi import DmiInfo, read_dmi
 
 DEFAULT_ROOT = "/srv"
@@ -157,6 +158,7 @@ class State:
             "host": "/".join((self.get_dmi().vendor_dir,
                               self.get_dmi().model_dir)),
             "dmi": self.get_dmi().to_dict(),
+            "cpu": read_cpu_vendor(),
             "created": (existing or {}).get("created") or _timestamp(),
             "updated": _timestamp(),
         }
