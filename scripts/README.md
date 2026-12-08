@@ -59,9 +59,11 @@ Step order: `init` (system identity, layout, manifest),
 `collect-dmi` (raw dmidecode dumps), `collect-hardware` (OS-visible
 hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd`
 (fwupd devices / HSI / bios-settings), `collect-secure-boot-keys`
-(Secure Boot key databases via mokutil), `collect-tpm` (TPM event log +
-PCR values), `recompute-pcr` (diffs the event-log-replayed PCRs against
-the live TPM), `collect-system-logs-after` (system state at audit end,
+(Secure Boot key databases via mokutil), `collect-hp-attributes`
+(HP BIOS-settings report; fails on a product-name mismatch), `collect-tpm`
+(TPM event log + PCR values), `recompute-pcr` (diffs the
+event-log-replayed PCRs against the live TPM),
+`collect-system-logs-after` (system state at audit end,
 incl. every boot of the audit).
 
 Full design notes: see `DESIGN.fwaudit.md`.
@@ -101,6 +103,7 @@ collected *dumps* still come from dmidecode. With:
     factory_keys/                           # collect-secure-boot-keys
       pk.txt, kek.txt, db.txt, dbx.txt, mok.txt, mokx.txt   (mokutil -l --<key>)
       summary.txt                           (mokutil -l -a --short)
+    HpSetup.txt                             # collect-hp-attributes (HP report)
     tpm_eventlog.bin, tpm_eventlog.txt     # collect-tpm
     tpm_pcr.txt
     tpm2-info.txt          # TPM identity (vendor, discrete vs firmware)

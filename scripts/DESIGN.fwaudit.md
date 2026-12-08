@@ -10,15 +10,17 @@ record design notes as steps get added.
 
 ## 1. What exists today (scaffolding)
 
-- Nine steps, running in order: `init` (scaffolding: identity, tree,
+- Ten steps, running in order: `init` (scaffolding: identity, tree,
   manifest), `collect-system-logs-before` (system state at audit start),
   `collect-dmi` (the raw dmidecode dumps), `collect-hardware` (OS-visible
   hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd` (fwupd
   devices / HSI / bios-settings), `collect-secure-boot-keys` (the Secure
-  Boot key databases, via mokutil), `collect-tpm` (TPM event log + PCRs +
-  identity), `recompute-pcr` (diffs the event-log-replayed PCRs against the
-  live TPM), and `collect-system-logs-after` (system state at audit end,
-  incl. every boot of the audit).
+  Boot key databases, via mokutil), `collect-hp-attributes` (the HP
+  BIOS-settings report, when it names this host), `collect-tpm` (TPM
+  event log + PCRs + identity), `recompute-pcr` (diffs the
+  event-log-replayed PCRs against the live TPM), and
+  `collect-system-logs-after` (system state at audit end, incl. every
+  boot of the audit).
 - CLI: `fwaudit init | status | next | run [STEP]`.
 - Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
   defaulting to `/srv`.
@@ -29,7 +31,8 @@ record design notes as steps get added.
 - Collected data: `hardware/` holds the dmidecode dumps and the
   lshw/lspci/lsusb/lscpu reference, `bios/` the fwupd dumps
   (`fwupd-devices.*`, `fwupd-hsi.*`, `firmware-attributes.*`), the Secure
-  Boot key databases under `factory_keys/`, the TPM
+  Boot key databases under `factory_keys/`, the HP BIOS-settings report
+  (`HpSetup.txt`, when it names this host), the TPM
   artifacts (`tpm_eventlog.{bin,txt}`, `tpm_pcr.txt`, `tpm2-info.txt`) and
   the `tpm_recompute.txt` PCR diff, and `logs/` the
   `dmesg-before/after.txt` + `journal-before/after.txt` snapshots, the
@@ -261,6 +264,36 @@ later step can re-run the identical collection *after* enrolling custom
 keys and save to `bios/custom_keys/` — the factory-vs-custom comparison
 then reduces to diffing the two directories.
 
+### The HP attributes step
+
+`collect-hp-attributes` archives HP's BIOS-settings report
+(`/efi/HpSetup.txt`, on the ESP) verbatim as `bios/HpSetup.txt` — but
+only when the file exists **and** its `Product Name` entry equals the
+machine's DMI product name:
+
+- a missing file (most non-HP machines, or an ESP unmounted at `/efi`)
+  is a silent no-op, not an error;
+- a report listing a *different* product — or with no usable
+  `Product Name` entry — **fails the step**.  The error message shows
+  the DMI product name, the parsed product name (or "no Product Name
+  entry found") and the two remediation paths with copy-pastable
+  commands: `rm /efi/HpSetup.txt` when the file is a leftover from a
+  previous audit (it was generated on another machine), or
+  `mv /efi/HpSetup.txt <bios>/HpSetup.txt` when the report is relevant
+  but merely lacks the entry (the operator archives it manually).
+  The step stays pending until resolved, so the audit cannot silently
+  carry a foreign report.
+
+The firmware writes the file UTF-16-encoded with a byte order mark
+(CRLF or bare LF line endings), with the tab-indented value on the line
+after `Product Name` — or the line after a blank "second line";
+BOM-less UTF-16 and plain UTF-8 also occur.  `_decode` tolerates all of
+these, then the `Product Name` lookup is delegated to `uefi_policy`'s
+`HPSetupTxtParser` — the single reference for HpSetup.txt syntax (the
+fwsetup tool operates on the same format), so the guard cannot drift
+from what the policy analyzer later reads.  `$FWAUDIT_HPSETUP` overrides
+the path (tests).
+
 ### The TPM step
 
 `collect-tpm` stores the attestation-relevant TPM data under `bios/`: the
@@ -372,6 +405,7 @@ scripts/
       collect_hardware.py  OS-visible hardware reference (lshw/lspci/…)
       collect_fwupd.py     fwupd devices / HSI / bios-settings
       collect_secure_boot_keys.py  Secure Boot key databases (mokutil, factory_keys/)
+      collect_hp_attributes.py HP BIOS-settings report (bios/HpSetup.txt)
       collect_tpm.py       TPM event log + PCRs
       recompute_pcr.py     diff eventlog-replayed vs live PCRs
       _secure_boot_keys.py  shared key-dump logic (not a step; reused by the
@@ -458,3 +492,15 @@ can coexist with a directory called `fw_audit/` — same pattern as
     per-database dump is shared (`fw_audit/steps/_secure_boot_keys.py::
     collect_keys(…, dest_dir)`), so a future `collect-custom-keys` step can
     dump the same data into `bios/custom_keys/` after enrolling our own keys.
+14. **HP attributes**: `collect-hp-attributes` archives `/efi/HpSetup.txt`
+    into `bios/` only when the file exists *and* its `Product Name` entry
+    matches the DMI product name.  A missing file is a silent no-op
+    (non-HP machine); a mismatch — or no usable `Product Name` entry —
+    fails the step with the DMI vs parsed product names and copy-pastable
+    `rm` / `mv` remediation (`rm` for a leftover file from a previous
+    audit, `mv` into `bios/` for a relevant report that just lacks the
+    entry).  The file is UTF-16LE with a BOM
+    (CRLF or LF line endings, value on the next or the third line when the
+    second is blank); a decode helper handles BOM-less UTF-16 and UTF-8
+    variants, and the `Product Name` lookup is delegated to uefi_policy's
+    `HPSetupTxtParser` (only fwaudit ↔ uefi_policy coupling so far).

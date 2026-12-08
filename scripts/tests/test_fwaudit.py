@@ -190,6 +190,20 @@ def _pop_env(name, old):
         os.environ[name] = old
 
 
+def hpsetup_bytes(product, *, bom=True, blank=False, crlf=True, utf16=True):
+    """HpSetup.txt bytes naming ``product`` (encoding / layout variants)."""
+    lines = ["Product Name"]
+    if blank:
+        lines.append("")                # empty second line -> value on line 3
+    lines.append("\t" + product)
+    text = ("\r\n" if crlf else "\n").join(lines) + ("\r\n" if crlf else "\n")
+    if utf16:
+        body = text.encode("utf-16le")
+        return (b"\xff\xfe" + body) if bom else body
+    body = text.encode("utf-8")
+    return (b"\xef\xbb\xbf" + body) if bom else body
+
+
 class FwauditTestCase(unittest.TestCase):
     """Fake DMI: a fake sysfs tree ($FWAUDIT_DMI_SYSFS) for the identity and
     a fake dmidecode on PATH for the collect-dmi dumps."""
@@ -232,6 +246,15 @@ class FwauditTestCase(unittest.TestCase):
         cls._old_cpu = os.environ.get("FWAUDIT_CPUINFO")
         os.environ["FWAUDIT_CPUINFO"] = cls._cpuinfo.name
         cls.addClassCleanup(_pop_env, "FWAUDIT_CPUINFO", cls._old_cpu)
+
+        # collect-hp-attributes: point at a report file that does not exist,
+        # so the default run on the non-HP fixture is a clean no-op.
+        cls._hpsetup_dir = tempfile.mkdtemp(prefix="fwaudit-hpsetup-")
+        cls.addClassCleanup(shutil.rmtree, cls._hpsetup_dir)
+        cls._old_hpsetup = os.environ.get("FWAUDIT_HPSETUP")
+        os.environ["FWAUDIT_HPSETUP"] = os.path.join(cls._hpsetup_dir,
+                                                     "HpSetup.txt")
+        cls.addClassCleanup(_pop_env, "FWAUDIT_HPSETUP", cls._old_hpsetup)
 
         # collect-dmi dumps (dmidecode --dump-bin / full text)
         cls._bindir = tempfile.mkdtemp(prefix="fwaudit-bin-")
@@ -332,7 +355,8 @@ class CliEndToEndTest(FwauditTestCase):
         # each step logged exactly one delimiter pair
         for name in ("init", "collect-system-logs-before", "collect-dmi",
                      "collect-hardware", "collect-fwupd",
-                     "collect-secure-boot-keys", "collect-tpm",
+                     "collect-secure-boot-keys", "collect-hp-attributes",
+                     "collect-tpm",
                      "recompute-pcr", "collect-system-logs-after"):
             log = self.read_file("state/log/%s.log" % name)
             self.assertEqual(log.count("run %s ===" % name), 1, name)
@@ -415,6 +439,54 @@ class CliEndToEndTest(FwauditTestCase):
                 "FAKE MOKUTIL %s\n" % key, name)
         self.assertEqual(self.read_file("bios/factory_keys/summary.txt"),
                          "FAKE MOKUTIL SUMMARY\n")
+
+    def test_run_collects_hp_attributes(self):
+        # UTF-16LE report (BOM, CRLF, value right after the option name)
+        path = os.path.join(self._hpsetup_dir, "HpSetup.txt")
+        with open(path, "wb") as fh:
+            fh.write(hpsetup_bytes("20UGS45F00"))   # the fixture's product
+        self.addCleanup(os.unlink, path)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        archived = os.path.join(self.host_dir(), "bios", "HpSetup.txt")
+        self.assertTrue(os.path.exists(archived))
+        with open(archived, "rb") as fh:
+            self.assertEqual(fh.read(), hpsetup_bytes("20UGS45F00"))
+
+    def test_hp_report_wrong_product_fails(self):
+        path = os.path.join(self._hpsetup_dir, "HpSetup.txt")
+        with open(path, "wb") as fh:
+            fh.write(hpsetup_bytes("20UGS45F99"))   # some other machine
+        self.addCleanup(os.unlink, path)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 1)                     # the step fails, stays pending
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "bios", "HpSetup.txt")))
+        # the error message carries the identity plus copy-pastable commands
+        self.assertIn("does not list this machine", err)
+        self.assertIn("DMI product name   : 20UGS45F00", err)
+        self.assertIn("HpSetup.txt reports: 20UGS45F99", err)
+        self.assertIn("rm %s" % path, err)
+        self.assertIn("mv %s %s" % (path, os.path.join(
+            self.host_dir(), "bios", "HpSetup.txt")), err)
+        # the failed step stays pending for 'next' to retry after the fix
+        self.assertEqual(self.read_file("state/current").strip(),
+                         "collect-hp-attributes")
+
+    def test_hp_report_without_product_name_fails(self):
+        path = os.path.join(self._hpsetup_dir, "HpSetup.txt")
+        with open(path, "wb") as fh:
+            fh.write(b"Network Secure Boot\r\n\tDisabled\r\n")  # no Product Name
+        self.addCleanup(os.unlink, path)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("no Product Name entry found", err)
+        self.assertIn("rm %s" % path, err)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "bios", "HpSetup.txt")))
 
     def test_run_collects_tpm(self):
         run_cli(["init"], self._root)
@@ -735,6 +807,36 @@ class SecureBootKeysUnitTest(FwauditTestCase):
                              "FAKE MOKUTIL %s\n" % key.upper(), key)
         self.assertEqual((dest / "summary.txt").read_text(),
                          "FAKE MOKUTIL SUMMARY\n")
+
+
+class HpSetupParseTest(unittest.TestCase):
+    PROD = "HP EliteBook 650 14 inch G10 Notebook PC"
+
+    def from_module(self):
+        from fw_audit.steps.collect_hp_attributes import read_product_name
+        return read_product_name
+
+    def test_utf16_bom_crlf(self):
+        self.assertEqual(self.from_module()(hpsetup_bytes(self.PROD)), self.PROD)
+
+    def test_utf16_bom_blank_second_line(self):
+        self.assertEqual(self.from_module()(
+            hpsetup_bytes(self.PROD, blank=True)), self.PROD)
+
+    def test_utf16_without_bom(self):
+        self.assertEqual(self.from_module()(
+            hpsetup_bytes(self.PROD, bom=False)), self.PROD)
+
+    def test_utf8(self):
+        self.assertEqual(self.from_module()(
+            hpsetup_bytes(self.PROD, utf16=False)), self.PROD)
+
+    def test_utf8_with_bom(self):
+        self.assertEqual(self.from_module()(
+            hpsetup_bytes(self.PROD, utf16=False, bom=True)), self.PROD)
+
+    def test_no_product_name_returns_none(self):
+        self.assertIsNone(self.from_module()(b"Network Secure Boot\tDisabled\n"))
 
 
 class TpmNatureTest(unittest.TestCase):
