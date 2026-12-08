@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from ..state import State
+from ..versions import log_version
 
 #: state file recording when the audit started (local job of -before).
 MARKER = "system-logs.json"
@@ -29,6 +30,9 @@ def collect_boot_snapshot(state: State, step: str, phase: str) -> int:
     Collected files: ``logs/dmesg-<phase>.txt`` and ``logs/journal-<phase>.txt``
     (``phase`` is ``"before"`` or ``"after"``).  Returns the combined exit code.
     """
+    if phase == "before":
+        log_version(state, "dmesg")
+        log_version(state, "journalctl")
     rc = state.run_cmd(step, ["dmesg"],
                        to_file=state.logs_dir / ("dmesg-%s.txt" % phase))
     rc |= state.run_cmd(step, ["journalctl", "-b", "0"],

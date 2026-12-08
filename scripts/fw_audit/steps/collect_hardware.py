@@ -13,12 +13,17 @@ from __future__ import annotations
 
 from ..registry import register
 from ..state import State
+from ..versions import log_version
 
 STEP = "collect-hardware"
 
 
 @register(description="dump the hardware reference (lshw/lspci/lsusb/lscpu)")
 def collect_hardware(state: State) -> int:
+    for binary in ("lshw", "lsusb", "lspci", "lscpu"):
+        # lshw only understands single-dash -version; --version prints help.
+        param = "-version" if binary == "lshw" else "--version"
+        log_version(state, binary, param)
     hw = state.hardware_dir
     rc = state.run_cmd(STEP, ["lshw"], to_file=hw / "lshw.txt")
     rc |= state.run_cmd(STEP, ["lshw", "-json"], to_file=hw / "lshw.json")

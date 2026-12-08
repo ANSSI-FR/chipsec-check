@@ -9,10 +9,12 @@ from __future__ import annotations
 
 from ..registry import register
 from ..state import State
+from ..versions import log_version
 
 
 @register(description="dump the raw dmidecode tables")
 def collect_dmi(state: State) -> int:
+    log_version(state, "dmidecode")
     rc = state.run_cmd(
         "collect-dmi",
         ["dmidecode", "--dump-bin",

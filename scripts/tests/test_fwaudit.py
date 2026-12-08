@@ -21,12 +21,16 @@ from fw_audit.dmi import DmiInfo
 FAKE_DMIDECODE = """#!/bin/sh
 case "$1" in
   --dump-bin) echo "FAKE BINARY DMI" > "$2" ;;
+  --version) echo "dmidecode fake 3.7" ;;
   *) echo "Fake SMBIOS text"; echo "manufacturer: LENOVO" ;;
 esac
 """
 
 FAKE_DMESG = """#!/bin/sh
-echo "FAKE DMESG"
+case "$1" in
+  --version) echo "dmesg fake 2.41" ;;
+  *) echo "FAKE DMESG" ;;
+esac
 """
 
 FAKE_JOURNALCTL = """#!/bin/sh
@@ -34,6 +38,7 @@ case "$1" in
   -b) echo "FAKE JOURNAL BOOT $2" ;;
   --list-boots) echo "FAKE BOOTS LIST" ;;
   --since) echo "FAKE JOURNAL SINCE $2" ;;
+  --version) echo "journalctl fake 259" ;;
   *) echo "FAKE JOURNAL" ;;
 esac
 """
@@ -41,6 +46,8 @@ esac
 FAKE_LSHW = """#!/bin/sh
 case "$1" in
   -json) echo '{"class":"system","id":"fake"}' ;;
+  -version) echo "lshw fake B.02.20" ;;
+  --version) echo "lshw HELP DUMP FALLTHROUGH (bug)" ;;
   *) echo "FAKE LSHW" ;;
 esac
 """
@@ -48,6 +55,7 @@ esac
 FAKE_LSUSB = """#!/bin/sh
 case "$1" in
   -tv) echo "FAKE LSUSB TV" ;;
+  --version) echo "lsusb fake 019" ;;
   *) echo "FAKE LSUSB" ;;
 esac
 """
@@ -56,6 +64,7 @@ FAKE_LSPCI = """#!/bin/sh
 case "$1" in
   -vvvnn) echo "FAKE LSPCI VVVNN" ;;
   -vmm) echo "FAKE LSPCI VMM" ;;
+  --version) echo "lspci fake 3.15" ;;
   *) echo "FAKE LSPCI" ;;
 esac
 """
@@ -63,6 +72,7 @@ esac
 FAKE_LSCPU = """#!/bin/sh
 case "$1" in
   -J) echo '{"lscpu":[]}' ;;
+  --version) echo "lscpu fake 2.41" ;;
   *) echo "FAKE LSCPU" ;;
 esac
 """
@@ -77,6 +87,7 @@ case "$1" in
     [ "$json" = yes ] && echo '{"Hsi":{}}' || echo "FAKE FWUPD HSI" ;;
   get-bios-settings)
     [ "$json" = yes ] && echo '{"BiosSettings":[]}' || echo "FAKE FWUPD BIOS SETTINGS" ;;
+  --version) echo "fwupdmgr fake 2.1.9" ;;
 esac
 """
 
@@ -278,6 +289,23 @@ class CliEndToEndTest(FwauditTestCase):
                          "FAKE FWUPD BIOS SETTINGS\n")
         self.assertEqual(self.read_file("bios/firmware-attributes.json"),
                          '{"BiosSettings":[]}\n')
+
+    def test_collects_tool_versions(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        for binary, (param, version) in {
+            "dmidecode": ("--version", "dmidecode fake 3.7\n"),
+            "dmesg": ("--version", "dmesg fake 2.41\n"),
+            "journalctl": ("--version", "journalctl fake 259\n"),
+            "lshw": ("-version", "lshw fake B.02.20\n"),  # single dash!
+            "lsusb": ("--version", "lsusb fake 019\n"),
+            "lspci": ("--version", "lspci fake 3.15\n"),
+            "lscpu": ("--version", "lscpu fake 2.41\n"),
+            "fwupdmgr": ("--version", "fwupdmgr fake 2.1.9\n"),
+        }.items():
+            self.assertEqual(self.read_file("logs/versions/%s.txt" % binary),
+                             "$ %s %s\n%s" % (binary, param, version))
 
     def test_fwaudit_log_is_append_only(self):
         run_cli(["init"], self._root)
@@ -502,6 +530,24 @@ class StateUnitTest(unittest.TestCase):
         self.assertFalse(st.is_done("x"))
         with self.assertRaises(AuditError):
             st.append_log("x", "text")
+
+    def test_log_version_writes_versions_file(self):
+        from fw_audit.versions import log_version
+
+        st = self._state()
+        rc = log_version(st, "echo", "VERSION")
+        self.assertEqual(rc, 0)
+        path = st.logs_dir / "versions" / "echo.txt"
+        self.assertEqual(path.read_text(), "$ echo VERSION\nVERSION\n")
+
+    def test_log_version_missing_binary(self):
+        from fw_audit.versions import log_version
+
+        st = self._state()
+        rc = log_version(st, "no-such-version-binary-xyz")
+        self.assertEqual(rc, 127)
+        path = st.logs_dir / "versions" / "no-such-version-binary-xyz.txt"
+        self.assertIn("command not found", path.read_text())
 
 
 if __name__ == "__main__":

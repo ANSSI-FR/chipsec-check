@@ -100,6 +100,7 @@ collected *dumps* still come from dmidecode. With:
     dmesg-before.txt, journal-before.txt   # audit start (collect-system-logs-before)
     dmesg-after.txt,  journal-after.txt    # audit end   (collect-system-logs-after)
     journal-audit.txt, journal-boots.txt   # every boot of the audit in one place
+    versions/<tool>.txt    # version of each collection tool that produced the dumps
   state/
     manifest.json           # machine identity snapshot incl. system-uuid (written at init)
     current                 # next step to run ("done" when finished)
@@ -115,6 +116,8 @@ Each step is a registered function; adding one is to drop a module into
 The runner only executes the pending step (see `status`/`current`),
 re-runs require `--force`, and per-step output is appended under
 `state/log/<step>.log` while collected files land in `hardware/`, `bios/`, …
+Every collection step also snapshots the version of each tool it runs into
+`logs/versions/<tool>.txt`, so each dump's provenance is on hand.
 The terminal is deliberately quiet: one status line per step on stderr, all of
 it mirrored (timestamped) to `logs/fwaudit.log`.
 

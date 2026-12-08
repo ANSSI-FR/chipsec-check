@@ -14,7 +14,9 @@ Layout of one audit (root defaults to ``/srv``):
 
 Everything outside ``state/`` is collected *data*; everything inside is
 fwaudit housekeeping.  All subprocess access goes through ``State.run_cmd``
-so collected output lands in the step log (and optionally a data file).
+so collected output lands in the step log (and optionally a data file);
+the only exception is the best-effort version probes in ``fw_audit/versions.py``,
+which write straight into ``logs/versions/``.
 """
 
 from __future__ import annotations

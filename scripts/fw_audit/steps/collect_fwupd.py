@@ -10,12 +10,14 @@ from __future__ import annotations
 
 from ..registry import register
 from ..state import State
+from ..versions import log_version
 
 STEP = "collect-fwupd"
 
 
 @register(description="dump fwupd devices / HSI / bios-settings")
 def collect_fwupd(state: State) -> int:
+    log_version(state, "fwupdmgr")
     bios = state.bios_dir
     rc = state.run_cmd(STEP, ["fwupdmgr", "get-devices"],
                        to_file=bios / "fwupd-devices.txt")

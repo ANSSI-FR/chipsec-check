@@ -26,8 +26,9 @@ record design notes as steps get added.
 - Collected data: `hardware/` holds the dmidecode dumps and the
   lshw/lspci/lsusb/lscpu reference, `bios/` the fwupd dumps
   (`fwupd-devices.*`, `fwupd-hsi.*`, `firmware-attributes.*`), and `logs/`
-  the `dmesg-before/after.txt` + `journal-before/after.txt` snapshots plus
-  the `journal-audit.txt` window.
+  the `dmesg-before/after.txt` + `journal-before/after.txt` snapshots, the
+  `journal-audit.txt` window, and per-tool version snapshots under
+  `logs/versions/`.
 
 ## 2. Host directory (matches dump_system/dump_bios)
 
@@ -258,6 +259,7 @@ scripts/
     dmi.py          DmiInfo, read_dmi, slug
     state.py        State, root/dir resolution, manifest, logs, run_cmd
     registry.py     Step, STEPS, register, run_step/run_pending/pending_step
+    versions.py     log_version: per-tool version snapshots (logs/versions/)
     steps/
       __init__.py   imports step modules in run order (registers them)
       init.py       scaffolding step (identity, tree, manifest)
@@ -330,3 +332,12 @@ can coexist with a directory called `fw_audit/` — same pattern as
     `get-plugins`.  A future step also owns the raw
     `/sys/class/firmware-attributes` sysfs copy (overlaps with the fwsetup
     tool).
+12. **Tool version snapshots**: every collection step probes the version of
+    the tools it runs via `fw_audit/versions.py::log_version` into
+    `logs/versions/<binary>.txt` (provenance of the collected files).
+    Best-effort by design — a probe failure never fails the step
+    (`subprocess.run` bypasses `State.run_cmd` on purpose; see state.py).
+    Steps log each *binary* once: the system-logs pair probes dmesg /
+    journalctl in the `-before` phase only.  Note: `--version` is not
+    universal — `lshw` only answers single-dash `-version`, and `--version`
+    prints its full help text and exits 1 (verified against the man page).
