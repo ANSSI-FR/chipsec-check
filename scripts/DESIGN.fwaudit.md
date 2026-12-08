@@ -10,13 +10,14 @@ record design notes as steps get added.
 
 ## 1. What exists today (scaffolding)
 
-- Ten steps, running in order: `init` (scaffolding: identity, tree,
+- Eleven steps, running in order: `init` (scaffolding: identity, tree,
   manifest), `collect-system-logs-before` (system state at audit start),
   `collect-dmi` (the raw dmidecode dumps), `collect-hardware` (OS-visible
   hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd` (fwupd
   devices / HSI / bios-settings), `collect-secure-boot-keys` (the Secure
   Boot key databases, via mokutil), `collect-hp-attributes` (the HP
-  BIOS-settings report, when it names this host), `collect-tpm` (TPM
+  BIOS-settings report, when it names this host), `collect-efivars` (raw
+  mirror of the runtime EFI variables), `collect-tpm` (TPM
   event log + PCRs + identity), `recompute-pcr` (diffs the
   event-log-replayed PCRs against the live TPM), and
   `collect-system-logs-after` (system state at audit end, incl. every
@@ -32,7 +33,8 @@ record design notes as steps get added.
   lshw/lspci/lsusb/lscpu reference, `bios/` the fwupd dumps
   (`fwupd-devices.*`, `fwupd-hsi.*`, `firmware-attributes.*`), the Secure
   Boot key databases under `factory_keys/`, the HP BIOS-settings report
-  (`HpSetup.txt`, when it names this host), the TPM
+  (`HpSetup.txt`, when it names this host), a raw mirror of the runtime
+  EFI variables under `efivars/`, the TPM
   artifacts (`tpm_eventlog.{bin,txt}`, `tpm_pcr.txt`, `tpm2-info.txt`) and
   the `tpm_recompute.txt` PCR diff, and `logs/` the
   `dmesg-before/after.txt` + `journal-before/after.txt` snapshots, the
@@ -294,6 +296,33 @@ fwsetup tool operates on the same format), so the guard cannot drift
 from what the policy analyzer later reads.  `$FWAUDIT_HPSETUP` overrides
 the path (tests).
 
+### The efivars step
+
+`collect-efivars` mirrors the runtime UEFI variables (`efivarfs`,
+`/sys/firmware/efi/efivars`) verbatim into `bios/efivars/`, keeping the
+`<Name>-<GUID>` file names and each file's raw layout (4-byte
+little-endian EFI variable attributes followed by the payload).  It is
+the forensics mirror; interpreting variables belongs to dedicated steps
+(the secure-boot halves go through `mokutil` in
+`collect-secure-boot-keys`, etc.).
+
+**It must not use `cp`.**  efivarfs files are not seekable (`lseek`
+returns `ESPIPE` — "Illegal seek"), and GNU `cp` insists on lseek()ing
+the source to size the copy, then writes an *empty* file for every
+variable where that fails (PK, KEK, db, dbx, MokListRT, …).  This is
+not a `chattr` matter; the historical dump_system `cp -r` line silently
+damaged the corpus (e.g. an archived ODICE EliteBook has 21/289 efivar
+files at 0 bytes, `PK` included).  The step streams each file with
+Python's `shutil.copyfile` (the same pattern as the TPM event log
+copy), which never lseeks and reproduces the bytes exactly.
+
+A missing efivarfs — not UEFI-booted, or the filesystem not mounted —
+fails the step (`AuditError`), like a missing TPM event log: an audit
+that runs on UEFI firmware should not silently collect nothing.
+Unreadable entries (root-only variables, when not running as root) also
+fail the step with a count, rather than silently producing an
+incomplete mirror.  `$FWAUDIT_EFIVARS` overrides the path (tests).
+
 ### The TPM step
 
 `collect-tpm` stores the attestation-relevant TPM data under `bios/`: the
@@ -406,6 +435,7 @@ scripts/
       collect_fwupd.py     fwupd devices / HSI / bios-settings
       collect_secure_boot_keys.py  Secure Boot key databases (mokutil, factory_keys/)
       collect_hp_attributes.py HP BIOS-settings report (bios/HpSetup.txt)
+      collect_efivars.py  raw efivarfs mirror (bios/efivars; streams, no cp)
       collect_tpm.py       TPM event log + PCRs
       recompute_pcr.py     diff eventlog-replayed vs live PCRs
       _secure_boot_keys.py  shared key-dump logic (not a step; reused by the
@@ -504,3 +534,10 @@ can coexist with a directory called `fw_audit/` — same pattern as
     second is blank); a decode helper handles BOM-less UTF-16 and UTF-8
     variants, and the `Product Name` lookup is delegated to uefi_policy's
     `HPSetupTxtParser` (only fwaudit ↔ uefi_policy coupling so far).
+15. **efivars**: `collect-efivars` mirrors `/sys/firmware/efi/efivars`
+    into `bios/efivars/` byte-verbatim.  `cp` is unusable (efivarfs is
+    not seekable — `ESPIPE`/"Illegal seek" — and GNU `cp` then writes an
+    *empty* file: the dump_system `cp -r` line damaged the historical
+    corpus, e.g. a 0-byte PK).  Files are streamed with
+    `shutil.copyfile` (no lseek).  Missing efivarfs or unreadable entries
+    fail the step; `$FWAUDIT_EFIVARS` overrides the path (tests).

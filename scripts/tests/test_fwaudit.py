@@ -256,6 +256,14 @@ class FwauditTestCase(unittest.TestCase):
                                                      "HpSetup.txt")
         cls.addClassCleanup(_pop_env, "FWAUDIT_HPSETUP", cls._old_hpsetup)
 
+        # collect-efivars: a fake (empty) efivarfs source directory, so the
+        # default run mirrors nothing; the efivars tests populate it.
+        cls._efivars = tempfile.mkdtemp(prefix="fwaudit-efivars-")
+        cls.addClassCleanup(shutil.rmtree, cls._efivars)
+        cls._old_efivars = os.environ.get("FWAUDIT_EFIVARS")
+        os.environ["FWAUDIT_EFIVARS"] = cls._efivars
+        cls.addClassCleanup(_pop_env, "FWAUDIT_EFIVARS", cls._old_efivars)
+
         # collect-dmi dumps (dmidecode --dump-bin / full text)
         cls._bindir = tempfile.mkdtemp(prefix="fwaudit-bin-")
         cls.addClassCleanup(shutil.rmtree, cls._bindir)
@@ -356,7 +364,7 @@ class CliEndToEndTest(FwauditTestCase):
         for name in ("init", "collect-system-logs-before", "collect-dmi",
                      "collect-hardware", "collect-fwupd",
                      "collect-secure-boot-keys", "collect-hp-attributes",
-                     "collect-tpm",
+                     "collect-efivars", "collect-tpm",
                      "recompute-pcr", "collect-system-logs-after"):
             log = self.read_file("state/log/%s.log" % name)
             self.assertEqual(log.count("run %s ===" % name), 1, name)
@@ -487,6 +495,51 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertIn("rm %s" % path, err)
         self.assertFalse(os.path.exists(os.path.join(
             self.host_dir(), "bios", "HpSetup.txt")))
+
+    def test_run_collects_efivars(self):
+        # fake variables, raw efivarfs layout (4-byte LE attributes + payload)
+        boot = os.path.join(self._efivars,
+                            "BootOrder-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+        dbx = os.path.join(self._efivars,
+                           "dbx-d719b2cb-3d3a-4596-a3bc-dad00e67656f")
+        with open(boot, "wb") as fh:
+            fh.write(b"\x07\x00\x00\x00\x01\x00\x02\x00")
+        with open(dbx, "wb") as fh:
+            fh.write(b"\x07\x00\x00\x00deadbeef")
+        self.addCleanup(os.unlink, boot)
+        self.addCleanup(os.unlink, dbx)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        efivars = os.path.join(self.host_dir(), "bios", "efivars")
+        for var, content in ((boot, b"\x07\x00\x00\x00\x01\x00\x02\x00"),
+                             (dbx, b"\x07\x00\x00\x00deadbeef")):
+            with open(os.path.join(efivars, os.path.basename(var)), "rb") as fh:
+                self.assertEqual(fh.read(), content, var)   # byte-verbatim
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read mode-000 files")
+    def test_efivars_unreadable_fails_step(self):
+        pk = os.path.join(self._efivars,
+                          "PK-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+        with open(pk, "wb") as fh:
+            fh.write(b"\x07\x00\x00\x00pkdata")
+        os.chmod(pk, 0)                         # unreadable -> step fails
+        self.addCleanup(os.unlink, pk)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("could not be read", err)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "bios", "efivars",
+            "PK-8be4df61-93ca-11d2-aa0d-00e098032b8c")))
+
+    def test_efivars_missing_fails_step(self):
+        os.environ["FWAUDIT_EFIVARS"] = os.path.join(self._efivars, "absent")
+        self.addCleanup(_pop_env, "FWAUDIT_EFIVARS", self._efivars)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("efivarfs", err)
 
     def test_run_collects_tpm(self):
         run_cli(["init"], self._root)
