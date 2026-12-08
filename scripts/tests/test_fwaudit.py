@@ -105,6 +105,27 @@ case "$1" in
 esac
 """
 
+FAKE_TPM_GETCAP = """#!/bin/sh
+if [ "$1" = "--version" ]; then echo "tpm2_getcap fake 5.7"; exit 0; fi
+[ "$1" = properties-fixed ] || exit 0
+echo "TPM2_PT_FAMILY_INDICATOR:"
+echo "  raw: 0x322E3000"
+echo '  value: "2.0"'
+echo "TPM2_PT_MANUFACTURER:"
+echo "  raw: 0x49465800"
+echo '  value: "IFX"'
+echo "TPM2_PT_VENDOR_STRING_1:"
+echo "  raw: 0x534C4239"
+echo '  value: "SLB9"'
+echo "TPM2_PT_VENDOR_STRING_2:"
+echo "  raw: 0x36373000"
+echo '  value: "670"'
+echo "TPM_PT_FIRMWARE_VERSION_1:"
+echo "  raw: 0x1"
+echo "TPM_PT_FIRMWARE_VERSION_2:"
+echo "  raw: 0x2"
+"""
+
 
 def run_cli(argv, root):
     """Run the CLI against ``root``; returns (rc, stdout, stderr)."""
@@ -165,7 +186,8 @@ class FwauditTestCase(unittest.TestCase):
                            ("lscpu", FAKE_LSCPU),
                            ("fwupdmgr", FAKE_FWUPDMGR),
                            ("tpm2_eventlog", FAKE_TPM_EVENTLOG),
-                           ("tpm2_pcrread", FAKE_TPM_PCRREAD)): 
+                           ("tpm2_pcrread", FAKE_TPM_PCRREAD),
+                           ("tpm2_getcap", FAKE_TPM_GETCAP)): 
             fake = os.path.join(cls._bindir, name)
             with open(fake, "w") as fh:
                 fh.write(code)
@@ -328,6 +350,17 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(self.read_file("bios/tpm_pcr.txt"), "FAKE TPM PCR\n")
         # the historical tpm2.txt (tpm2_getcap dumps) is not reproduced
         self.assertFalse(os.path.exists(os.path.join(self.host_dir(), "bios", "tpm2.txt")))
+        # TPM identity, extracted from properties-fixed (IFX => Infineon dTPM)
+        info = self.read_file("bios/tpm2-info.txt")
+        self.assertIn("TPM2_PT_MANUFACTURER: IFX", info)
+        self.assertIn("TPM2_PT_VENDOR_STRING: SLB9670", info)
+        self.assertIn("TPM_PT_FIRMWARE_VERSION: 0x1 0x2", info)
+        self.assertIn("nature: Infineon — discrete TPM", info)
+        # the raw properties dump is in the step log, not kept as an artifact
+        self.assertIn("$ tpm2_getcap properties-fixed",
+                      self.read_file("state/log/collect-tpm.log"))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "state", "tpm2-properties.tmp")))
 
     def test_collect_tpm_without_eventlog_fails(self):
         run_cli(["init"], self._root)
@@ -354,6 +387,7 @@ class CliEndToEndTest(FwauditTestCase):
             "fwupdmgr": ("--version", "fwupdmgr fake 2.1.9\n"),
             "tpm2_eventlog": ("--version", "tpm2_eventlog fake 5.7\n"),
             "tpm2_pcrread": ("--version", "tpm2_pcrread fake 5.7\n"),
+            "tpm2_getcap": ("--version", "tpm2_getcap fake 5.7\n"),
         }.items():
             self.assertEqual(self.read_file("logs/versions/%s.txt" % binary),
                              "$ %s %s\n%s" % (binary, param, version))
@@ -535,6 +569,19 @@ class StateMachineTest(FwauditTestCase):
         st = self.state()
         self.assertFalse(st.is_done("test-fail"))
         self.assertEqual(st.current(), "test-fail")  # retryable
+
+
+class TpmNatureTest(unittest.TestCase):
+    def test_nature_of_common_vendors(self):
+        from fw_audit.steps.collect_tpm import tpm_nature
+
+        self.assertIn("Infineon — discrete TPM", tpm_nature("IFX"))
+        self.assertIn("Nuvoton — discrete TPM", tpm_nature("NTC"))
+        self.assertIn("Intel — firmware TPM (Intel PTT / CSME)", tpm_nature("INTC"))
+        self.assertIn("Microsoft — firmware TPM (Pluton)", tpm_nature("MSFT"))
+        self.assertIn("AMD — firmware TPM (AMD fTPM / PSP)", tpm_nature("AMD"))
+        self.assertIn("unknown", tpm_nature("XXXX"))
+        self.assertEqual(tpm_nature(""), "unknown")
 
 
 class StateUnitTest(unittest.TestCase):

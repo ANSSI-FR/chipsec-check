@@ -98,6 +98,7 @@ collected *dumps* still come from dmidecode. With:
     firmware-attributes.txt, firmware-attributes.json
     tpm_eventlog.bin, tpm_eventlog.txt     # collect-tpm
     tpm_pcr.txt
+    tpm2-info.txt          # TPM identity (vendor, discrete vs firmware)
   logs/
     fwaudit.log             # append-only trace of everything printed to the terminal
     dmesg-before.txt, journal-before.txt   # audit start (collect-system-logs-before)

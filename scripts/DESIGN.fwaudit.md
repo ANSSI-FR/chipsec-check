@@ -27,7 +27,8 @@ record design notes as steps get added.
 - Collected data: `hardware/` holds the dmidecode dumps and the
   lshw/lspci/lsusb/lscpu reference, `bios/` the fwupd dumps
   (`fwupd-devices.*`, `fwupd-hsi.*`, `firmware-attributes.*`) and the TPM
-  artifacts (`tpm_eventlog.{bin,txt}`, `tpm_pcr.txt`), and `logs/` the
+  artifacts (`tpm_eventlog.{bin,txt}`, `tpm_pcr.txt`, `tpm2-info.txt`),
+  and `logs/` the
   `dmesg-before/after.txt` + `journal-before/after.txt` snapshots, the
   `journal-audit.txt` window, and per-tool version snapshots under
   `logs/versions/`.
@@ -242,16 +243,30 @@ parse (`tpm2_eventlog`), and the current PCR values (`tpm2_pcrread`):
 bios/tpm_eventlog.bin   (raw, root-only source)
 bios/tpm_eventlog.txt   (tpm2_eventlog --eventlog-version=2)
 bios/tpm_pcr.txt        (tpm2_pcrread)
+bios/tpm2-info.txt      (tpm2_getcap properties-fixed, selected fields)
 ```
 
 `$FWAUDIT_TPM_EVENTLOG` overrides the kernel event-log path (tests).
+
+**TPM identity.**  `tpm2-info.txt` records whether the TPM is a discrete
+chip or a firmware TPM, based on the four-character TCG CAP_VID
+(`TPM2_PT_MANUFACTURER`): `IFX`/`NTC`/`STM`/`WEC`/`TXN` (Infineon, Nuvoton,
+STMicro, Winbond, TI) are discrete chips; `INTC` is Intel PTT (firmware TPM
+inside CSME); `MSFT` is Microsoft Pluton; `AMD` is the AMD PSP fTPM.  The
+nature line is labelled a heuristic — the TCG TPM Vendor ID Registry is the
+reference.  The vendor strings and firmware version are recorded alongside
+as corroboration.  Neither `lshw` nor dmidecode enumerate the TPM, and
+SMBIOS Type 43 is too unreliable (absent on some boards, byte-swapped on
+others), so querying the TPM itself is the only authoritative source.
+
 The historical `tpm2.txt` (`tpm2_getcap` properties/commands) is
 deliberately **not** collected: it is a static capability dump that was
 never acted upon, its PCR-allocation half is redundant with `tpm2_pcrread`,
 and the TPM identity/firmware version already sits structured in
-`bios/fwupd-devices.json`.  A TPM-less machine fails this step by design
-(the event log is absent), signalling a hardware finding rather than
-silently producing nothing.
+`bios/fwupd-devices.json`/`tpm2-info.txt`.  The full `tpm2_getcap` output
+remains in `state/log/collect-tpm.log` for forensics.  A TPM-less machine
+fails this step by design (the event log is absent), signalling a hardware
+finding rather than silently producing nothing.
 
 ## 5. CLI
 
