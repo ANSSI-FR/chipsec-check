@@ -822,5 +822,9 @@ can coexist with a directory called `fw_audit/` — same pattern as
     apply/verify failures are recorded (the file exists to find the
     largest accepted N) and each iteration still restores; a **failed
     restore fails the step** with the restore's exit code and stops the
-    loop — the file then ends at the last clean N.  Adapted from dbx-fill's
+    loop — the file then ends at the last clean N.  Restore is a
+    no-op when the firmware `dbx` already equals the recorded original
+    (the rejected-apply case: writing an empty signed dbx to a missing
+    variable EIOs on OVMF), so a `fail apply` cycle still restores
+    cleanly.  Adapted from dbx-fill's
     `apply | verify | restore` in the same checkout.

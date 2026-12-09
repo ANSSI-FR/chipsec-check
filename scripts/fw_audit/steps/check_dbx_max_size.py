@@ -18,7 +18,10 @@ and that is what decides ``fail verify``.  An apply/verify failure is
 firmware accepts, so the iteration still ends in a ``restore``.  A **failed
 restore is a step failure**: the dbx is left in a state that can no longer be
 trusted and the loop cannot continue — the result file stops at the last clean
-N and the step exits with the restore's exit code.
+N and the step exits with the restore's exit code.  After a rejected apply the
+firmware dbx is untouched, so ``restore`` is a no-op (it only writes when the
+dbx differs from the recorded original): an empty signed dbx write aimed at a
+*missing* variable returns EFI_DEVICE_ERROR/EIO on OVMF.
 
 dbx-fill signs the writes with the KEK pair ``/efi/mkosi.key``/``.crt``
 (exported as ``$KEY``/``$CRT`` for the step's subprocesses; override for

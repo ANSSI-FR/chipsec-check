@@ -198,7 +198,11 @@ dbx-fill apply KB | verify | restore
 - `apply KB` — append `KB` KiB worth of dummy hashes to `dbx`; the original
   list is backed up first (never overwritten on repeated runs).
 - `verify` — check all dummy hashes are present in the firmware `dbx`.
-- `restore` — write the backed-up original list back and remove the state.
+- `restore` — bring the firmware `dbx` back to the recorded original and
+  remove the state.  When the firmware `dbx` already matches it (e.g. an
+  `apply` was rejected and changed nothing), `restore` is a no-op: writing
+  an empty signed `dbx` to a *missing* variable is refused by some firmware
+  (OVMF returns `EFI_DEVICE_ERROR` → efivarfs `EIO`).
 
 Must run as **root on an EFI-booted machine** (efivarfs mounted rw). In user
 mode, export `KEY` and `CRT` (a KEK or PK pair) to sign the update; in setup

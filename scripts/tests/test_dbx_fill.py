@@ -187,6 +187,67 @@ class WriteVarTest(unittest.TestCase):
                          struct.pack('<I', efivarfs.ATTR) + b'payload')
 
 
+class RestoreTest(unittest.TestCase):
+    """restore(): no-op when the dbx already matches, else write back.
+
+    The no-op fast path is what keeps the check-dbx-max-size benchmark alive
+    after a failed apply: the firmware dbx is untouched (== the recorded
+    original, often empty), and writing an empty signed dbx to a *missing*
+    variable is what some firmware (OVMF) rejects with EFI_DEVICE_ERROR (EIO)
+    -- so "restore" must mean "make dbx equal orig again", not "write orig".
+    """
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        cli.STATE = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()      # restore() rmtree's STATE; tolerated
+        cli.STATE = Path(os.environ.get('STATE', '/var/lib/dbx-fill'))
+
+    def _restore(self, reads):
+        (cli.STATE / 'dbx.orig.esl').write_bytes(reads['orig'])
+        out = io.StringIO()
+        with mock.patch.object(cli, 'read_dbx',
+                               side_effect=reads['dbx']) as rd, \
+             mock.patch.object(cli, 'write_dbx') as w, \
+             contextlib.redirect_stdout(out):
+            cli.restore()
+        return rd, w, out.getvalue()
+
+    def test_noop_when_dbx_equals_orig(self):
+        # A successful apply + restore cycle then re-running restore must be
+        # harmless: dbx still == orig (e.g. apply itself was rejected).
+        rd, w, out = self._restore({
+            'orig': b'\x11' * 16,
+            'dbx': [b'\x11' * 16],
+        })
+        self.assertEqual(rd.call_count, 1)
+        w.assert_not_called()
+        self.assertIn('dbx restored', out)
+        self.assertFalse(cli.STATE.exists())
+
+    def test_noop_when_absent_and_orig_empty(self):
+        # The post-failed-apply state of the QEMU benchmark: dbx absent, orig
+        # empty.  Writing would be an empty auth SetVariable on a missing var
+        # -> EFI_DEVICE_ERROR/EIO.  Must not attempt it.
+        rd, w, out = self._restore({'orig': b'', 'dbx': [b'']})
+        self.assertEqual(rd.call_count, 1)
+        w.assert_not_called()
+        self.assertIn('dbx restored', out)
+        self.assertFalse(cli.STATE.exists())
+
+    def test_writes_when_dbx_differs(self):
+        # Dummies present (a successful apply), orig empty: a real delete.
+        rd, w, out = self._restore({
+            'orig': b'',
+            'dbx': [make_esl(3), b''],   # pre-restore read, then re-read
+        })
+        self.assertEqual(rd.call_count, 2)
+        w.assert_called_once_with(b'', append=False)
+        self.assertIn('dbx restored', out)
+
+
 class VerifyTest(unittest.TestCase):
     """verify() decisions and their printed SUCCESS/FAILURE line."""
 

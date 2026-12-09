@@ -88,6 +88,16 @@ def verify():
 
 def restore():
     orig = (STATE / 'dbx.orig.esl').read_bytes()
+    if read_dbx() == orig:
+        # The firmware dbx already matches the state recorded before the
+        # first apply -- e.g. an apply that failed left it untouched.  A
+        # signed *empty* write here would be a SetVariable() on a missing
+        # variable, which some firmware (OVMF) refuses with
+        # EFI_DEVICE_ERROR (efivarfs reports it as EIO); nothing to
+        # restore, so don't write at all.
+        print('dbx restored')
+        shutil.rmtree(STATE)
+        return
     write_dbx(orig, append=False)             # replace; empty ESL deletes the variable
     now = {(o, d) for _, o, d in esl.parse(read_dbx())}
     ref = {(o, d) for _, o, d in esl.parse(orig)}
