@@ -73,7 +73,9 @@ without enrolling), `finish-custom-keys-switch` (**reboot**: verify Setup
 Mode + cleared MOK, install systemd-boot, reboot normally and enroll the
 custom keys from its menu), `check-no-shim` (MOK list empty + `bootctl
 status` recorded), `collect-custom-keys` (the enrolled key databases) —
-and `restore-shim` (put the original shim back from `BOOTX64.EFI.back`),
+`restore-shim` (put the original shim back from `BOOTX64.EFI.back`), then
+`check-dbx-max-size` (dbx update benchmark: `dbx-fill apply/verify/restore`
+for 4–128 KiB, signed with the pivot-enrolled `/efi/mkosi.key`/`.crt`),
 then `collect-system-logs-after` (system state at audit end, incl. every
 boot of the audit).
 
@@ -142,6 +144,8 @@ collected *dumps* still come from dmidecode. With:
     bootctl.txt                           # check-no-shim: boot-manager status (bootctl)
     custom_keys/                          # collect-custom-keys: keys after the switch
       pk.txt … summary.txt                #   (same layout as factory_keys/)
+    dbx-fill.txt                          # check-dbx-max-size: per-size dbx apply/
+                                          #   verify/restore outcome ("4 success" …)
   logs/
     fwaudit.log             # append-only trace of everything printed to the terminal
     dmesg-before.txt, journal-before.txt   # audit start (collect-system-logs-before)
@@ -200,6 +204,11 @@ Must run as **root on an EFI-booted machine** (efivarfs mounted rw). In user
 mode, export `KEY` and `CRT` (a KEK or PK pair) to sign the update; in setup
 mode the write is unsigned (the firmware does not verify). Runtime deps:
 `efitools` and `e2fsprogs`.
+
+The `fwaudit` step `check-dbx-max-size` drives this same cycle for 4, 8, 16,
+32, 64 and 128 KiB and supplies the audit's signing pair
+`/efi/mkosi.key`/`/efi/mkosi.crt` (exported as `$KEY`/`$CRT` automatically).
+It runs after the custom-keys pivot, whose enrolled keys are that pair.
 
 ## fwsetup — UEFI configuration policy analyzer
 

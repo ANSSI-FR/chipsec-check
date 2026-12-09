@@ -10,28 +10,30 @@ record design notes as steps get added.
 
 ## 1. What exists today (scaffolding)
 
-- Sixteen steps: fourteen run in order — `init` (scaffolding: identity, tree,
-  manifest), `collect-system-logs-before` (system state at audit start),
-  `collect-dmi` (the raw dmidecode dumps), `collect-hardware` (OS-visible
-  hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd` (fwupd
-  devices / HSI / bios-settings), `collect-secure-boot-keys` (the Secure
-  Boot key databases, via mokutil), `collect-hp-attributes` (the HP
-  BIOS-settings report, when it names this host), `collect-efivars` (raw
-  mirror of the runtime EFI variables), `collect-tpm` (TPM
+- Twenty steps run in order in the default chain: `init` (scaffolding:
+  identity, tree, manifest), `collect-system-logs-before` (system state at
+  audit start), `collect-dmi` (the raw dmidecode dumps), `collect-hardware`
+  (OS-visible hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd`
+  (fwupd devices / HSI / bios-settings), `collect-secure-boot-keys` (the
+  Secure Boot key databases, via mokutil), `collect-hp-attributes` (the
+  HP BIOS-settings report, when it names this host), `collect-efivars`
+  (raw mirror of the runtime EFI variables), `collect-tpm` (TPM
   event log + PCRs + identity), `recompute-pcr` (diffs the
   event-log-replayed PCRs against the live TPM), `collect-chipsec`
   (CHIPSEC platform security tests), `dump-firmware` (raw SPI flash
   image, Intel vs AMD path), `analyze-firmware` (FwHunt scans of the
-  images), and `collect-system-logs-after` (system state at audit end,
-  incl. every boot of the audit).  The custom-keys pivot is part of that
-  default chain: `prepare-custom-keys-switch` and `finish-custom-keys-switch`
-  (reboot points: queue the MOK erasure, install systemd-boot), then
-  `check-no-shim` and `collect-custom-keys` (verify the shim-free boot and
-  archive the newly enrolled keys), then `restore-shim` (put the original
-  shim back).  The single **manual** opt-in step is
-  `rollback-custom-keys-switch` — the undo, runnable only between prepare
-  and its reboot (see "The custom-keys switch").
-- CLI: `fwaudit init | status | next | run [STEP]`.
+  images), then the custom-keys pivot — `prepare-custom-keys-switch` and
+  `finish-custom-keys-switch` (reboot points: queue the MOK erasure,
+  install systemd-boot), `check-no-shim` (verify the shim-free boot),
+  `collect-custom-keys` (archive the newly enrolled keys), `restore-shim`
+  (put the original shim back) — then `check-dbx-max-size` (dbx update
+  benchmark: dbx-fill apply/verify/restore for 4–128 KiB, signed with the
+  pivot-enrolled `/efi/mkosi.{key,crt}`), and `collect-system-logs-after`
+  (system state at audit end, incl. every boot of the audit).  The single
+  **manual** opt-in step is `rollback-custom-keys-switch` — the undo,
+  runnable only between prepare and its reboot (see "The custom-keys
+  switch").
+- CLI: `fwaudit init | status | next | run [STEP] | skip [STEP]`.
 - Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
   defaulting to `/srv`.
 - Machine identity sampled from the kernel DMI tree (`/sys/class/dmi/id`);
@@ -347,6 +349,32 @@ enrollment reboot:
   (failing when there is no backup), so the machine ends the audit booting
   with the original shim again.
 
+### The dbx update benchmark step
+
+`check-dbx-max-size` finds the largest dbx (Secure Boot revocation list)
+update this firmware accepts.  It cycles dbx-fill `apply <N>` → `verify` →
+`restore` for N in (4, 8, 16, 32, 64, 128) KiB of dummy SHA-256 entries,
+recording one line per N in `bios/dbx-fill.txt` (`<N> <success|fail apply|
+fail verify>`).
+
+- dbx-fill's `apply` exits non-zero only when the dbx *write* itself
+  failed — missing/invalid KEK, a `sign-efi-sig-list` failure, an efivarfs
+  write error — not when the dummies do not match (its own verification
+  print is informational).  Whether the firmware kept the appended entries
+  is the explicit `verify`'s job (exit 0/1), which decides `fail verify`.
+- **apply/verify failures are recorded, not fatal**: the file exists to
+  find the largest accepted N.  Every iteration — whichever way the
+  apply/verify went — ends in a `restore`.
+- **a failed `restore` is a step failure** (the step returns the restore's
+  exit code): the dbx is left in a state that cannot be trusted and the
+  loop cannot continue.  The result file stops at the last clean N, and
+  the step log shows where it stopped.
+- The writes are signed with the audit's KEK pair `/efi/mkosi.key`/`.crt`
+  (exported as `$KEY`/`$CRT` for the subprocesses; `$FWAUDIT_DBX_KEY`/
+  `$FWAUDIT_DBX_CRT` override) — the custom keys the pivot enrolled, which
+  is why the step runs *after* the pivot (after `restore-shim`).  In
+  firmware Setup Mode writes are unsigned and no keys are consulted.
+
 ### The HP attributes step
 
 `collect-hp-attributes` archives HP's BIOS-settings report
@@ -610,6 +638,7 @@ scripts/
       check_no_shim.py  verify shim-free boot; record bootctl status
       collect_custom_keys.py  post-switch key dump (custom_keys/)
       restore_shim.py  put the shim back from BOOTX64.EFI.back
+      check_dbx_max_size.py  dbx update benchmark (bios/dbx-fill.txt; post-pivot)
       _secure_boot_keys.py  shared key-dump logic (not a step; reused by the
                             custom_keys step)
       _system_logs.py  shared before/after logic (not a step)
@@ -782,3 +811,15 @@ can coexist with a directory called `fw_audit/` — same pattern as
     the custom-keys work and its checks are done; fails when there is no
     backup (the switch never installed systemd-boot, or it was already
     restored).
+25. **check-dbx-max-size** (default chain, after the custom-keys pivot):
+    cycles dbx-fill
+    `apply <N>`/`verify`/`restore` for N in (4, 8, 16, 32, 64, 128) and
+    writes one line per N to `bios/dbx-fill.txt` (`<N> <success|fail
+    apply|fail verify>`), signing dbx writes with `/efi/mkosi.{key,crt}`
+    (`$KEY`/`$CRT`; `$FWAUDIT_DBX_KEY`/`$FWAUDIT_DBX_CRT` override) — the
+    custom KEK the pivot enrolled.
+    apply/verify failures are recorded (the file exists to find the
+    largest accepted N) and each iteration still restores; a **failed
+    restore fails the step** with the restore's exit code and stops the
+    loop — the file then ends at the last clean N.  Adapted from dbx-fill's
+    `apply | verify | restore` in the same checkout.

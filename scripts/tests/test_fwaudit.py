@@ -193,6 +193,34 @@ echo "Firmware: UEFI 2.80 (American Megatrends)"
 exit "${FAKE_BOOTCTL_RC:-0}"
 """
 
+FAKE_DBX_FILL = """#!/bin/sh
+# fake dbx-fill for check-dbx-max-size: the step must export $KEY/$CRT
+# (the /efi/mkosi.{key,crt} pair) — exit 9 otherwise.  apply records the
+# size in $FAKE_DBX_SIZEFILE so verify/restore (called without an argument,
+# as in the real tool) can report per-size failures.
+[ -n "$KEY" ] && [ -n "$CRT" ] || exit 9
+SIZEFILE="${FAKE_DBX_SIZEFILE:-/tmp/fwaudit-dbx-fill-size}"
+case "$1" in
+  apply)
+    echo "$2" > "$SIZEFILE"
+    for n in ${FAKE_DBX_APPLY_FAIL:-}; do [ "$n" = "$2" ] && exit 3; done
+    echo "fake dbx-fill: applied $2 KiB"
+    exit "${FAKE_DBX_APPLY_RC:-0}" ;;
+  verify)
+    size="$(cat "$SIZEFILE" 2>/dev/null)"
+    for n in ${FAKE_DBX_VERIFY_FAIL:-}; do [ "$n" = "$size" ] && exit 4; done
+    echo "fake dbx-fill: verify OK"
+    exit "${FAKE_DBX_VERIFY_RC:-0}" ;;
+  restore)
+    size="$(cat "$SIZEFILE" 2>/dev/null)"
+    for n in ${FAKE_DBX_RESTORE_FAIL:-}; do [ "$n" = "$size" ] && exit 5; done
+    rm -f "$SIZEFILE"
+    echo "fake dbx-fill: restore OK"
+    exit "${FAKE_DBX_RESTORE_RC:-0}" ;;
+  *) exit 6 ;;
+esac
+"""
+
 FAKE_CHIPSEC_MAIN = """#!/bin/sh
 # fake chipsec_main: -h probes the version; otherwise writes the -j <file>
 # JSON, prints a transcript, and exits with $FAKE_CHIPSEC_RC (default 0).
@@ -369,6 +397,7 @@ class FwauditTestCase(unittest.TestCase):
                            ("tpm2_getcap", FAKE_TPM_GETCAP),
                            ("mokutil", FAKE_MOKUTIL),
                            ("bootctl", FAKE_BOOTCTL),
+                           ("dbx-fill", FAKE_DBX_FILL),
                            ("chipsec_main", FAKE_CHIPSEC_MAIN),
                            ("chipsec_util", FAKE_CHIPSEC_UTIL),
                            ("fwhunt_scan_analyzer.py", FAKE_FWHUNT)): 
@@ -450,16 +479,16 @@ class FwauditTestCase(unittest.TestCase):
         self.loader_files()
 
     def run_to_completion(self):
-        """Run the whole audit — pivot reboots included — to completion.
+        """Run the whole audit — pivot reboots and the rest — to completion.
 
-        A plain 'run' stops at prepare-custom-keys-switch (a reboot point);
-        resume with 'next' like an operator would until "audit complete".
-        Returns the (rc, out, err) of the last command.
+        A plain 'run' stops at prepare-custom-keys-switch (the first reboot
+        point); resume with 'next' like an operator would until "audit
+        complete".  Returns the (rc, out, err) of the last command.
         """
         self.pivot_ready()
         rc, out, err = run_cli(["run"], self._root)
         self.assertEqual(rc, 0, err)
-        for _ in range(6):
+        for _ in range(12):
             if "audit complete" in err:
                 break
             rc, out, err = run_cli(["next"], self._root)
@@ -524,6 +553,7 @@ class CliEndToEndTest(FwauditTestCase):
                      "dump-firmware", "analyze-firmware",
                      "prepare-custom-keys-switch", "finish-custom-keys-switch",
                      "check-no-shim", "collect-custom-keys", "restore-shim",
+                     "check-dbx-max-size",
                      "collect-system-logs-after"):
             log = self.read_file("state/log/%s.log" % name)
             self.assertEqual(log.count("run %s ===" % name), 1, name)
@@ -1232,6 +1262,73 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertTrue(os.path.exists(os.path.join(
             self.host_dir(), "bios", "custom_keys", "summary.txt")))
 
+    # -- dbx update benchmark (check-dbx-max-size) -----------------------------
+
+    def test_run_collects_dbx_fill_benchmark(self):
+        rc, out, err = self.run_to_completion()
+        self.assertEqual(rc, 0)
+        # one outcome line per benchmarked size, all success by default
+        self.assertEqual(self.read_file("bios/dbx-fill.txt"),
+                         "".join("%d success\n" % n for n in (4, 8, 16, 32,
+                                                              64, 128)))
+        log = self.read_file("state/log/check-dbx-max-size.log")
+        self.assertIn("$ dbx-fill apply 128", log)   # the largest cycle ran
+        self.assertIn("$ dbx-fill restore", log)
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "check-dbx-max-size")))
+
+    def test_dbx_fill_apply_failure_recorded(self):
+        os.environ["FAKE_DBX_APPLY_FAIL"] = "16"
+        self.addCleanup(_pop_env, "FAKE_DBX_APPLY_FAIL", None)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "check-dbx-max-size", "--force"],
+                               self._root)
+        self.assertEqual(rc, 0)             # apply failure is not fatal
+        self.assertIn("N=16 KiB: fail apply", err)
+        self.assertEqual(self.read_file("bios/dbx-fill.txt"),
+                         "".join("%d %s\n" % (n, "fail apply" if n == 16
+                                              else "success")
+                                 for n in (4, 8, 16, 32, 64, 128)))
+
+    def test_dbx_fill_verify_failure_recorded(self):
+        os.environ["FAKE_DBX_VERIFY_FAIL"] = "32"
+        self.addCleanup(_pop_env, "FAKE_DBX_VERIFY_FAIL", None)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "check-dbx-max-size", "--force"],
+                               self._root)
+        self.assertEqual(rc, 0)             # verify failure is not fatal
+        self.assertIn("N=32 KiB: fail verify", err)
+        self.assertEqual(self.read_file("bios/dbx-fill.txt"),
+                         "".join("%d %s\n" % (n, "fail verify" if n == 32
+                                              else "success")
+                                 for n in (4, 8, 16, 32, 64, 128)))
+
+    def test_dbx_fill_restore_failure_fails_step(self):
+        os.environ["FAKE_DBX_RESTORE_FAIL"] = "64"
+        self.addCleanup(_pop_env, "FAKE_DBX_RESTORE_FAIL", None)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "check-dbx-max-size", "--force"],
+                               self._root)
+        self.assertEqual(rc, 5)             # the restore exit code
+        self.assertIn("dbx restore FAILED", err)
+        # the file stops at the last clean cycle: 64 has no line, 128 never ran
+        self.assertEqual(self.read_file("bios/dbx-fill.txt"),
+                         "".join("%d success\n" % n for n in (4, 8, 16, 32)))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "check-dbx-max-size")))
+
+    def test_dbx_fill_signing_keys_are_exported(self):
+        # the fake dbx-fill exits 9 when $KEY/$CRT are missing, which would
+        # surface as "fail apply" on every size — so a clean run also proves
+        # the step exported /efi/mkosi.{key,crt}
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "check-dbx-max-size", "--force"],
+                               self._root)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.read_file("bios/dbx-fill.txt"),
+                         "".join("%d success\n" % n for n in (4, 8, 16, 32,
+                                                              64, 128)))
+
 
 class StateMachineTest(FwauditTestCase):
     """Register temporary steps to exercise reboot/strictness logic."""
@@ -1271,9 +1368,9 @@ class StateMachineTest(FwauditTestCase):
         self.set_setup_mode()           # the pivot steps are part of the chain
         self.loader_files()             #   and need the fake ESP to succeed
         run_cli(["init"], self._root)   # scaffolding
-        # advance through the real steps (incl. the custom-keys pivot: collect-
-        # system-logs-before, ..., restore-shim, collect-system-logs-after)
-        # until the first test-only step is pending
+        # advance through the real steps (incl. the custom-keys pivot and the
+        # dbx benchmark: collect-system-logs-before, ..., check-dbx-max-size,
+        # collect-system-logs-after) until the first test-only step is pending
         st = self.state()
         while st.current() != "test-a":
             rc, out, err = run_cli(["next"], self._root)

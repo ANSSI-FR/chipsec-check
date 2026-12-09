@@ -2,11 +2,11 @@
 
 Registration (and therefore run) order follows the imports below: the
 ``-after`` step is deliberately last, so the audit-start/-end log snapshots
-bracket everything in between.  The custom-keys pivot (``prepare-`` +
-``finish-custom-keys-switch``, reboot points), its rollback (manual), and
-the post-switch ``check-no-shim`` / ``collect-custom-keys`` / ``restore-shim``
-sit right before it, so a default audit goes through the whole switch and
-back.
+bracket everything in between.  The custom-keys pivot runs first
+(``prepare-`` + ``finish-custom-keys-switch``, reboot points; its rollback
+is manual; then ``check-no-shim`` / ``collect-custom-keys`` /
+``restore-shim``), and only then the dbx benchmark — it signs dbx writes
+with the custom KEK the pivot enrolled.
 """
 
 from . import init  # noqa: F401  (registration side effect)
@@ -28,4 +28,5 @@ from . import finish_custom_keys_switch  # noqa: F401  (registration side effect
 from . import check_no_shim  # noqa: F401  (registration side effect)
 from . import collect_custom_keys  # noqa: F401  (registration side effect)
 from . import restore_shim  # noqa: F401  (registration side effect)
+from . import check_dbx_max_size  # noqa: F401  (registration side effect; post-pivot)
 from . import collect_system_logs_after  # noqa: F401  (registration side effect; must stay last)
