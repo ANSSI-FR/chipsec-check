@@ -57,6 +57,9 @@ def write_var(path: Path, data: bytes, *, append: bool = False, attrs: int = ATT
 
     efivarfs rejects short writes, so the whole buffer must be written with a
     single ``write()`` syscall; the immutable lock is lifted first if present.
+    A write whose payload is empty (just the attributes header) *deletes* the
+    variable -- how an originally-absent variable is restored -- so the
+    trailing re-lock is skipped when the path no longer exists.
     """
     if path.exists():
         subprocess.run(['chattr', '-i', str(path)], check=True)
@@ -67,4 +70,5 @@ def write_var(path: Path, data: bytes, *, append: bool = False, attrs: int = ATT
             raise OSError('short write')
     finally:
         os.close(fd)
-        subprocess.run(['chattr', '+i', str(path)], check=True)
+        if path.exists():
+            subprocess.run(['chattr', '+i', str(path)], check=True)

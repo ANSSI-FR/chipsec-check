@@ -137,6 +137,56 @@ class WriteDbxTest(unittest.TestCase):
         w.assert_not_called()
 
 
+class WriteVarTest(unittest.TestCase):
+    """efivarfs.write_var: the immutable-lock epilogue vs delete-writes.
+
+    An empty-payload write is an efivarfs *deletion* -- this is how dbx-fill
+    restores an originally-absent dbx after a checkpointing run.  The
+    trailing ``chattr +i`` must be skipped once the write removed the path,
+    or restore dies with a FileNotFoundError traceback (QEMU regression).
+    """
+
+    def _write(self, data, *, exists_before, exists_after):
+        path = mock.Mock(spec=Path)
+        path.exists.side_effect = [exists_before, exists_after]
+        with mock.patch.object(efivarfs, 'subprocess') as sp, \
+             mock.patch.object(efivarfs.os, 'open') as op, \
+             mock.patch.object(efivarfs.os, 'write',
+                               return_value=4 + len(data)) as wr, \
+             mock.patch.object(efivarfs.os, 'close') as cl:
+            efivarfs.write_var(path, data)
+        return path, sp, op, wr, cl
+
+    def test_delete_absent_var_skips_chattr(self):
+        """Restore-from-absent: the write removes the file; no lock games."""
+        path, sp, op, wr, cl = self._write(b'', exists_before=False,
+                                           exists_after=False)
+        sp.run.assert_not_called()
+        op.assert_called_once_with(path, os.O_WRONLY | os.O_CREAT, 0o644)
+        wr.assert_called_once()
+        self.assertEqual(wr.call_args.args[1],
+                         struct.pack('<I', efivarfs.ATTR))
+        cl.assert_called_once()
+
+    def test_delete_existing_var_skips_relock(self):
+        """Unlock first, but no ``chattr +i`` after the path vanished."""
+        path, sp, op, wr, cl = self._write(b'', exists_before=True,
+                                           exists_after=False)
+        sp.run.assert_called_once()
+        flags = sp.run.call_args.args[0]
+        self.assertEqual(flags[:2], ['chattr', '-i'])
+        self.assertEqual(flags[2], str(path))
+
+    def test_keeps_lock_when_var_survives(self):
+        path, sp, op, wr, cl = self._write(b'payload', exists_before=True,
+                                           exists_after=True)
+        self.assertEqual([c[0][0] for c in sp.run.call_args_list],
+                         [['chattr', '-i', str(path)],
+                          ['chattr', '+i', str(path)]])
+        self.assertEqual(wr.call_args.args[1],
+                         struct.pack('<I', efivarfs.ATTR) + b'payload')
+
+
 class VerifyTest(unittest.TestCase):
     """verify() decisions and their printed SUCCESS/FAILURE line."""
 
