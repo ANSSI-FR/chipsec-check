@@ -589,8 +589,9 @@ class CliEndToEndTest(FwauditTestCase):
                      "recompute-pcr", "collect-chipsec",
                      "dump-firmware", "analyze-firmware",
                      "prepare-custom-keys-switch", "finish-custom-keys-switch",
-                     "check-no-shim", "collect-custom-keys", "restore-shim",
-                     "check-dbx-max-size", "restore-factory-keys",
+                     "check-no-shim", "collect-custom-keys",
+                     "check-dbx-max-size", "restore-shim",
+                     "restore-factory-keys",
                      "collect-system-logs-after"):
             log = self.read_file("logs/steps/%s.log" % name)
             self.assertEqual(log.count("run %s ===" % name), 1, name)

@@ -26,10 +26,15 @@ Fails fast: a failing database stops the rest, and the step reports
 exactly which restores worked and which one failed, so the remaining keys
 can be retried with ``fwaudit next`` once the cause is fixed.
 
-Part of the default chain, *after* ``check-dbx-max-size`` — the benchmark
-signs with the same custom keys, so it must run while they are still
-enrolled, and the machine must land back on the factory keys only when the
-rest of the audit no longer needs the custom ones.
+Part of the default chain, *after* ``restore-shim`` (which follows
+``check-dbx-max-size``): the benchmark signs with the custom KEK, so it
+must run while those keys are still enrolled — and the shim must be back
+before the keys are replaced.  If the machine is rebooted mid-restore
+with the *shim* already in place, it still boots (the Microsoft-signed
+shim + MOK chain boots under any key set) and the keys can be reset from
+the firmware setup; restoring the *keys* first would leave systemd-boot —
+signed by the custom key the factory database no longer trusts — as the
+only boot path, an unbootable stick with no recovery interface.
 
 ``$FWAUDIT_EFIVARS`` overrides the efivarfs tree (tests).
 """

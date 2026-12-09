@@ -27,13 +27,15 @@ record design notes as steps get added.
   images), then the custom-keys pivot — `prepare-custom-keys-switch` and
   `finish-custom-keys-switch` (reboot points: queue the MOK erasure,
   install systemd-boot), `check-no-shim` (verify the shim-free boot),
-  `collect-custom-keys` (archive the newly enrolled keys), `restore-shim`
-  (put the original shim back) — then `check-dbx-max-size` (dbx update
+  `collect-custom-keys` (archive the newly enrolled keys) — then
+  `check-dbx-max-size` (dbx update
   benchmark: dbx-fill apply/verify/restore for 4–128 KiB, signed with the
-  pivot-enrolled `/efi/mkosi.{key,crt}`), `restore-factory-keys` (sign and
+  pivot-enrolled `/efi/mkosi.{key,crt}`), `restore-shim` (put the shim
+  back — after the benchmark, which signs with the custom KEK — and before
+  the keys are replaced, so the machine always has a bootable path), then
+  `restore-factory-keys` (sign and
   write `dbx`/`db`/`KEK`/`PK` bottom-up back to the `collect-factory-keys`
-  payloads, returning the machine to its pre-audit keys — it needs the
-  custom KEK/PK, so it runs *after* the benchmark), and
+  payloads, returning the machine to its pre-audit keys), and
   `collect-system-logs-after`
   (system state at audit end, incl. every boot of the audit).  The single
   **manual** opt-in step is `rollback-custom-keys-switch` — the undo,
@@ -380,7 +382,9 @@ fail verify>`).
 - The writes are signed with the audit's KEK pair `/efi/mkosi.key`/`.crt`
   (exported as `$KEY`/`$CRT` for the subprocesses; `$FWAUDIT_DBX_KEY`/
   `$FWAUDIT_DBX_CRT` override) — the custom keys the pivot enrolled, which
-  is why the step runs *after* the pivot (after `restore-shim`).  In
+  is why the step runs *after* the pivot (before `restore-shim`; the shim
+  is unrelated to signing but is put back after, together with the factory
+  keys).  In
   firmware Setup Mode writes are unsigned and no keys are consulted.
 
 ### The HP attributes step
@@ -819,11 +823,14 @@ can coexist with a directory called `fw_audit/` — same pattern as
     `bios/custom_keys/` after the switch, so the factory-vs-custom
     comparison is a diff of the two directories; MOK/MOKX are expected
     empty for lack of a shim.
-24. **restore-shim** (default chain): moves `BOOTX64.EFI.back` back over
+24. **restore-shim** (default chain, after `check-dbx-max-size`): moves
+    `BOOTX64.EFI.back` back over
     `BOOTX64.EFI` so the machine boots with the original shim again once
     the custom-keys work and its checks are done; fails when there is no
     backup (the switch never installed systemd-boot, or it was already
-    restored).
+    restored).  The shim is put back *before* `restore-factory-keys` so a
+    reboot at any point still boots (the shim + MOK chain boots under any
+    key set; systemd-boot only under the custom ones).
 25. **check-dbx-max-size** (default chain, after the custom-keys pivot):
     cycles dbx-fill
     `apply <N>`/`verify`/`restore` for N in (4, 8, 16, 32, 64, 128) and
@@ -846,8 +853,12 @@ can coexist with a directory called `fw_audit/` — same pattern as
     `bios/factory_keys/` — the mokutil listings via the shared
     `collect_keys`, and the raw `dbx`/`db`/`KEK`/`PK` payloads as
     `*.esl` (absent database ⇒ empty file) — before the pivot
-    mutates them.  `restore-factory-keys` runs *after* `check-dbx-max-size`
-    — the benchmark must still be able to sign with the custom KEK — and
+    mutates them.  `restore-factory-keys` runs after
+    `check-dbx-max-size` **and** after `restore-shim` —
+    the benchmark must still be able to sign with the custom KEK, and the
+    shim must be back first so the machine keeps a bootable path (the
+    Microsoft-signed shim + MOK chain boots under any key set, whereas
+    systemd-boot only boots under the custom keys) — and
     replaces the four databases **bottom-up** (dbx, db, KEK, PK), signing
     each write with the same pair the benchmark uses
     (`$FWAUDIT_DBX_KEY`/`$FWAUDIT_DBX_CRT` if set, else `$KEY`/`$CRT`,

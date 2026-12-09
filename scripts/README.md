@@ -75,14 +75,15 @@ the shim's MOK erasure in MokManager — password `root` — and boot back
 without enrolling), `finish-custom-keys-switch` (**reboot**: verify Setup
 Mode + cleared MOK, install systemd-boot, reboot normally and enroll the
 custom keys from its menu), `check-no-shim` (MOK list empty + `bootctl
-status` recorded), `collect-custom-keys` (the enrolled key databases) —
-`restore-shim` (put the original shim back from `BOOTX64.EFI.back`), then
+status` recorded), `collect-custom-keys` (the enrolled key databases),
 `check-dbx-max-size` (dbx update benchmark: `dbx-fill apply/verify/restore`
 for 4–128 KiB, signed with the pivot-enrolled `/efi/mkosi.key`/`.crt`),
+`restore-shim` (put the original shim back from `BOOTX64.EFI.back`), then
 `restore-factory-keys` (sign and write the keys
 `collect-factory-keys` archived — `dbx`, `db`, `KEK`, `PK` bottom-up —
-back onto the machine, leaving it as found; *after* the benchmark, which
-still needs the custom KEK), then `collect-system-logs-after` (system
+back onto the machine, leaving it as found; the shim is back first, so a
+reboot mid-restore still boots and the keys can be reset from the firmware
+setup), then `collect-system-logs-after` (system
 state at audit end, incl. every boot of the audit).
 
 The single opt-in step is **manual** — never run by `fwaudit run`, only

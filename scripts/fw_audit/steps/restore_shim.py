@@ -7,8 +7,11 @@ this step restores the original boot path: the ``.back`` must exist — it
 is the only copy of the shim — and is moved back over the systemd-boot
 binary, so the machine boots exactly as it did before the switch.
 
-Part of the default audit chain (after ``collect-custom-keys``): the
-custom-keys workflow now always ends by putting the shim back.  A missing
+Part of the default audit chain (after ``check-dbx-max-size``, before
+``restore-factory-keys``): the benchmark needs the custom keys, but the
+shim can go back any time after the pivot's systemd-boot install — and it
+must be back *before* the keys are restored, so the machine keeps a
+bootable path throughout.  A missing
 ``.back`` **fails** the step — there is nothing to restore (did
 ``finish-custom-keys-switch`` run?).
 
