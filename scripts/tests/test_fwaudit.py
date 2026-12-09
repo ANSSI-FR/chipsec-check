@@ -502,10 +502,10 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(rc, 0)
         host = self.host_dir()
         for rel in ("state/manifest.json", "state/current",
-                    "state/done/init", "state/log/init.log",
+                    "state/done/init", "logs/steps/init.log",
                     "logs/fwaudit.log"):
             self.assertTrue(os.path.exists(os.path.join(host, rel)), rel)
-        for rel in ("hardware", "bios", "logs", "state/log", "state/done"):
+        for rel in ("hardware", "bios", "logs", "logs/steps", "state/done"):
             self.assertTrue(os.path.isdir(os.path.join(host, rel)), rel)
         # init is pure scaffolding: the dumps belong to the next step
         self.assertFalse(os.path.exists(os.path.join(host, "hardware/dmidecode.bin")))
@@ -529,7 +529,7 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertIn("[fwaudit] init: collect machine identity", term)
         self.assertIn("[fwaudit] init: OK", term)
         # the runner writes exactly one delimiter header per run
-        step_log = self.read_file("state/log/init.log")
+        step_log = self.read_file("logs/steps/init.log")
         self.assertEqual(step_log.count("run init ==="), 1)
         self.assertEqual(step_log.count("exit 0 ==="), 1)
 
@@ -555,7 +555,7 @@ class CliEndToEndTest(FwauditTestCase):
                      "check-no-shim", "collect-custom-keys", "restore-shim",
                      "check-dbx-max-size",
                      "collect-system-logs-after"):
-            log = self.read_file("state/log/%s.log" % name)
+            log = self.read_file("logs/steps/%s.log" % name)
             self.assertEqual(log.count("run %s ===" % name), 1, name)
             self.assertEqual(log.count("exit 0 ==="), 1, name)
 
@@ -751,7 +751,7 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertIn("nature: Infineon — discrete TPM", info)
         # the raw properties dump is in the step log, not kept as an artifact
         self.assertIn("$ tpm2_getcap properties-fixed",
-                      self.read_file("state/log/collect-tpm.log"))
+                      self.read_file("logs/steps/collect-tpm.log"))
         self.assertFalse(os.path.exists(os.path.join(
             self.host_dir(), "state", "tpm2-properties.tmp")))
 
@@ -795,7 +795,7 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(rc, 0)
         self.assertTrue(os.path.exists(os.path.join(self.host_dir(), "bios",
                                                     "chipsec.json")))
-        self.assertIn("exited 16", self.read_file("state/log/collect-chipsec.log"))
+        self.assertIn("exited 16", self.read_file("logs/steps/collect-chipsec.log"))
 
     def test_chipsec_missing_binary_hard_fails(self):
         run_cli(["init"], self._root)
@@ -968,7 +968,7 @@ class CliEndToEndTest(FwauditTestCase):
         rc, out, err = run_cli(["init", "--force"], self._root)
         self.assertEqual(rc, 0)
         self.assertIn("# re-initializing (--force)",
-                      self.read_file("state/log/init.log"))
+                      self.read_file("logs/steps/init.log"))
 
     def test_run_unknown_step(self):
         run_cli(["init"], self._root)
@@ -1026,7 +1026,7 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertIn("systemctl reboot --firmware-setup", err)
         self.assertIn("password", err)
         self.assertIn("reboot required", err)          # reboot_after
-        log = self.read_file("state/log/prepare-custom-keys-switch.log")
+        log = self.read_file("logs/steps/prepare-custom-keys-switch.log")
         self.assertIn("mokutil --reset --root-pw", log)
 
     def test_prepare_mokutil_failure_fails(self):
@@ -1125,7 +1125,7 @@ class CliEndToEndTest(FwauditTestCase):
         record = self.read_file("bios/bootctl.txt")
         self.assertTrue(record.startswith("# bootctl status\n"))
         self.assertIn("systemd-boot 256", record)
-        log = self.read_file("state/log/check-no-shim.log")
+        log = self.read_file("logs/steps/check-no-shim.log")
         self.assertIn("mokutil -l", log)
         self.assertIn("bootctl status", log)
         # the version probes were snapshotted
@@ -1187,7 +1187,7 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertTrue(os.path.exists(os.path.join(
             self.host_dir(), "state", "done", "rollback-custom-keys-switch")))
         # it is a manual step, so it never ran in the initial plain 'run'
-        log = self.read_file("state/log/rollback-custom-keys-switch.log")
+        log = self.read_file("logs/steps/rollback-custom-keys-switch.log")
         self.assertIn("mokutil --revoke-import", log)
 
     def test_rollback_custom_keys_switch_nothing_pending(self):
@@ -1271,7 +1271,7 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(self.read_file("bios/dbx-fill.txt"),
                          "".join("%d success\n" % n for n in (4, 8, 16, 32,
                                                               64, 128)))
-        log = self.read_file("state/log/check-dbx-max-size.log")
+        log = self.read_file("logs/steps/check-dbx-max-size.log")
         self.assertIn("$ dbx-fill apply 128", log)   # the largest cycle ran
         self.assertIn("$ dbx-fill restore", log)
         self.assertTrue(os.path.exists(os.path.join(

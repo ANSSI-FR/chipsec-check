@@ -13,7 +13,7 @@ CAP_VID determines whether this is a discrete chip or a firmware TPM
 TCG TPM Vendor ID Registry is the reference.  lshw does not enumerate the
 TPM and SMBIOS Type 43 is often absent or byte-swapped, so reading the TPM
 itself is the only reliable source.  The full ``tpm2_getcap`` output stays
-in ``state/log/collect-tpm.log``; the historical dump_system ``tpm2.txt``
+in ``logs/steps/collect-tpm.log``; the historical dump_system ``tpm2.txt``
 blob of the *entire* property listing is deliberately not retained as an
 artifact.
 
@@ -130,7 +130,7 @@ def _write_tpm_info(state: State, props_tmp: Path) -> None:
         props.get("TPM_PT_FIRMWARE_VERSION_2", {}).get("raw", "?"))
     lines = [
         "# selected TPM properties (from tpm2_getcap properties-fixed; the",
-        "# full output is in state/log/collect-tpm.log)",
+        "# full output is in logs/steps/collect-tpm.log)",
         'TPM2_PT_FAMILY_INDICATOR: %s' % (value("TPM2_PT_FAMILY_INDICATOR")
                                           or "(unknown)"),
         "TPM2_PT_MANUFACTURER: %s" % (manufacturer or "(unknown)"),

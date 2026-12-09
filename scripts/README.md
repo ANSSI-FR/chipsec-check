@@ -148,6 +148,7 @@ collected *dumps* still come from dmidecode. With:
                                           #   verify/restore outcome ("4 success" …)
   logs/
     fwaudit.log             # append-only trace of everything printed to the terminal
+    steps/<step>.log        # append-only per-step output
     dmesg-before.txt, journal-before.txt   # audit start (collect-system-logs-before)
     dmesg-after.txt,  journal-after.txt    # audit end   (collect-system-logs-after)
     journal-audit.txt, journal-boots.txt   # every boot of the audit in one place
@@ -157,7 +158,6 @@ collected *dumps* still come from dmidecode. With:
     current                 # next step to run ("done" when finished)
     skip                    # steps bypassed by the chain ('fwaudit skip')
     done/<step>             # completion markers
-    log/<step>.log          # append-only per-step output
     system-logs.json        # audit-start timestamp (brackets the journal window)
 ```
 
@@ -169,7 +169,7 @@ explicitly, via `fwaudit run <step>`), and `reboot_after=True` to stop the
 run and require a reboot before continuing).
 The runner only executes the pending step (see `status`/`current`),
 re-runs require `--force`, and per-step output is appended under
-`state/log/<step>.log` while collected files land in `hardware/`, `bios/`, …
+`logs/steps/<step>.log` while collected files land in `hardware/`, `bios/`, …
 `fwaudit skip [STEP]` puts a step on the `state/skip` list — the dynamic
 counterpart to `manual`: the chain bypasses it until it is run explicitly
 (`fwaudit run <step>` lifts the skip).  Without an argument it skips the

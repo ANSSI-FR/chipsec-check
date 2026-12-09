@@ -5,19 +5,20 @@ Layout of one audit (root defaults to ``/srv``):
 ``<root>/<vendor>/<model>/``        # model = <product>_<system-version>
   hardware/                       # dmidecode dumps, lshw/lspci/lsusb, …
   bios/                           # fwupd, keys, efivars, firmware-attributes, …
-  logs/                           # dump_system.txt-style run summaries
+  logs/                           # run summaries, version snapshots, step logs
+    steps/<step>.log              # append-only per-step output
   state/
     manifest.json                 # machine identity snapshot (written at init)
     current                       # next step to run ("done" when finished)
     skip                          # steps the operator bypassed ('fwaudit skip')
     done/<step>                   # completion markers (timestamped)
-    log/<step>.log                # append-only per-step output
 
-Everything outside ``state/`` is collected *data*; everything inside is
-fwaudit housekeeping.  All subprocess access goes through ``State.run_cmd``
-so collected output lands in the step log (and optionally a data file);
-the only exception is the best-effort version probes in ``fw_audit/versions.py``,
-which write straight into ``logs/versions/``.
+Data files land under ``hardware/``/``bios/``/``logs/``; everything inside
+``state/`` is fwaudit housekeeping (identity, progress).  All subprocess
+access goes through ``State.run_cmd`` so collected output lands in the step
+log (``logs/steps/``) and optionally a data file; the only exception is the
+best-effort version probes in ``fw_audit/versions.py``, which write
+straight into ``logs/versions/``.
 """
 
 from __future__ import annotations
@@ -102,7 +103,7 @@ class State:
 
     @property
     def log_dir(self) -> Path:
-        return self.state_dir / "log"
+        return self.logs_dir / "steps"
 
     @property
     def done_dir(self) -> Path:
@@ -256,7 +257,7 @@ class State:
 
     def run_cmd(self, step: str, argv,
                 to_file: Optional[Path] = None) -> int:
-        """Run ``argv`` appending stdout+stderr to ``state/log/<step>.log``.
+        """Run ``argv`` appending stdout+stderr to ``logs/steps/<step>.log``.
 
         ``to_file`` additionally stores the captured output (used for data
         files such as ``hardware/dmidecode.txt``).  Returns the exit code.

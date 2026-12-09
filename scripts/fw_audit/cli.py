@@ -10,7 +10,7 @@
                             until an explicit 'fwaudit run <STEP>' lifts it
 
 Output goes under ``$FWAUDIT_ROOT`` (default ``/srv``); ``--root`` overrides
-it.  Per-step output is appended to ``state/log/<step>.log`` and collected
+it.  Per-step output is appended to ``logs/steps/<step>.log`` and collected
 files land under the host directory (``hardware/``, ``bios/``, …).
 """
 

@@ -39,7 +39,7 @@ record design notes as steps get added.
 - Machine identity sampled from the kernel DMI tree (`/sys/class/dmi/id`);
   host directory derived from it.
 - State machine: `state/current` (next step or `done`), `state/done/<step>`
-  markers, append-only `state/log/<step>.log`.
+  markers, append-only per-step output under `logs/steps/`.
 - Collected data: `hardware/` holds the dmidecode dumps and the
   lshw/lspci/lsusb/lscpu reference, `bios/` the fwupd dumps
   (`fwupd-devices.*`, `fwupd-hsi.*`, `firmware-attributes.*`), the Secure
@@ -95,7 +95,7 @@ share the same `srv/` namespace without collision.
 - `state/done/<step>` — completion markers (timestamps).  `current` is the
   operator-facing pointer; `done/` makes `status` accurate and gives rerun
   guards.
-- `state/log/<step>.log` — append-only per-step output.  Each run appends a
+- `logs/steps/<step>.log` — append-only per-step output.  Each run appends a
   `=== <timestamp> run|exit N ===` header/footer around the step's logged
   output.
 - `logs/fwaudit.log` — append-only trace of *everything printed to the
@@ -464,7 +464,7 @@ deliberately **not** collected: it is a static capability dump that was
 never acted upon, its PCR-allocation half is redundant with `tpm2_pcrread`,
 and the TPM identity/firmware version already sits structured in
 `bios/fwupd-devices.json`/`tpm2-info.txt`.  The full `tpm2_getcap` output
-remains in `state/log/collect-tpm.log` for forensics.  A TPM-less machine
+remains in `logs/steps/collect-tpm.log` for forensics.  A TPM-less machine
 fails this step by design (the event log is absent), signalling a hardware
 finding rather than silently producing nothing.
 
@@ -661,10 +661,11 @@ can coexist with a directory called `fw_audit/` — same pattern as
    dump uses that.  Commands missing binaries return 127 and fail the step.
 2. **Manifest-based write guard**: all dumps happen before
    `save_manifest()`, so a failed init leaves no "initialized" trail.
-3. **`logs/` vs `state/log/`**: `logs/fwaudit.log` holds the terminal trace
-   and `logs/` now also holds the system-log dumps (`dmesg-*.txt`,
-   `journal-*.txt`) — the historical `dump_system.txt`-style *run summaries*
-   slot in next to them.  `state/log/` is append-only raw step output.
+3. **`logs/` vs `state/`**: `logs/fwaudit.log` holds the terminal trace and
+   `logs/` the system-log dumps (`dmesg-*.txt`, `journal-*.txt`) — the
+   historical `dump_system.txt`-style *run summaries* — while `logs/steps/`
+   holds the append-only raw per-step output.  Everything under `state/`
+   is pure fwaudit housekeeping (identity, progress, skip list).
    Decision pending on whether per-step summary artifacts (e.g.
    `logs/<step>.txt` with a checked-output summary) get recreated.
 4. **Step dependencies**: the drafted `register(requires=…)` stays removed.

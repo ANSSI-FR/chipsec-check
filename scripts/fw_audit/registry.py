@@ -11,7 +11,7 @@ registered via ``@register``.  The runner takes care of:
 - never running **skipped** steps either: the dynamic counterpart to manual,
   `fwaudit skip <step>` puts a step on the `state/skip` list, where it is
   bypassed until an explicit ``fwaudit run <step>`` (which lifts the skip),
-- appending a ``=== <timestamp> … ===`` header/footer to ``state/log/<step>.log``,
+- appending a ``=== <timestamp> … ===`` header/footer to ``logs/steps/<step>.log``,
 - marking the step done and advancing ``state/current`` on success,
 - stopping with a distinct message after a ``reboot_after`` step so the
   operator reboots before resuming with ``fwaudit next``.
