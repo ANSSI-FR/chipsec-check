@@ -66,22 +66,25 @@ hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd`
 event-log-replayed PCRs against the live TPM), `collect-chipsec`
 (CHIPSEC platform security tests), `dump-firmware` (raw SPI flash image;
 Intel `spi dump`, AMD 16/64 MB physical-memory reads), `analyze-firmware`
-(FwHunt scans of those images), `collect-system-logs-after` (system
-state at audit end, incl. every boot of the audit).
+(FwHunt scans of those images), then the custom-keys pivot —
+`prepare-custom-keys-switch` (**reboot**: into the firmware setup, accept
+the shim's MOK erasure in MokManager — password `root` — and boot back
+without enrolling), `finish-custom-keys-switch` (**reboot**: verify Setup
+Mode + cleared MOK, install systemd-boot, reboot normally and enroll the
+custom keys from its menu), `check-no-shim` (MOK list empty + `bootctl
+status` recorded), `collect-custom-keys` (the enrolled key databases) —
+and `restore-shim` (put the original shim back from `BOOTX64.EFI.back`),
+then `collect-system-logs-after` (system state at audit end, incl. every
+boot of the audit).
 
-Four further steps pivot the machine from the shim's MOK keys to custom
-UEFI keys and verify the result.  They are **manual** (never run by
-`fwaudit run`), so they only run when invoked explicitly:
+The single opt-in step is **manual** — never run by `fwaudit run`, only
+invoked explicitly:
 
 ```
-fwaudit run prepare-custom-keys-switch   # queue the shim's MOK erasure, reboot
-                                          #   (into firmware setup: MokManager,
-                                          #   password root), boot back w/o enrolling
-fwaudit run finish-custom-keys-switch    # verify Setup Mode + cleared MOK, install
-                                          #   systemd-boot, reboot (normal!) to enroll
-fwaudit run check-no-shim                # after enrolling: MOK list empty + bootctl
-                                          #   status -> bios/bootctl.txt
-fwaudit run collect-custom-keys          # dump the enrolled keys -> bios/custom_keys/
+fwaudit run rollback-custom-keys-switch  # between prepare and its reboot:
+                                          # cancel the pending MOK erasure
+                                          # (mokutil --revoke-import) from the
+                                          # running OS; no-op when not armed
 ```
 
 Full design notes: see `DESIGN.fwaudit.md`.

@@ -23,15 +23,14 @@ record design notes as steps get added.
   (CHIPSEC platform security tests), `dump-firmware` (raw SPI flash
   image, Intel vs AMD path), `analyze-firmware` (FwHunt scans of the
   images), and `collect-system-logs-after` (system state at audit end,
-  incl. every boot of the audit) — plus **four manual opt-in steps** that
-  pivot the machine from the shim's MOK keys to custom UEFI keys:
-  `prepare-custom-keys-switch` and `finish-custom-keys-switch` (queue the
-  MOK erasure, install systemd-boot), then `check-no-shim` and
-  `collect-custom-keys` (verify the shim-free boot and archive the newly
-  enrolled keys).  Manual steps never run in a plain `fwaudit run` — the
-  pivot requires reboots and the two verification steps only make sense
-  afterwards, so all four are invoked explicitly
-  (see "The custom-keys switch").
+  incl. every boot of the audit).  The custom-keys pivot is part of that
+  default chain: `prepare-custom-keys-switch` and `finish-custom-keys-switch`
+  (reboot points: queue the MOK erasure, install systemd-boot), then
+  `check-no-shim` and `collect-custom-keys` (verify the shim-free boot and
+  archive the newly enrolled keys), then `restore-shim` (put the original
+  shim back).  The single **manual** opt-in step is
+  `rollback-custom-keys-switch` — the undo, runnable only between prepare
+  and its reboot (see "The custom-keys switch").
 - CLI: `fwaudit init | status | next | run [STEP]`.
 - Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
   defaulting to `/srv`.
@@ -287,9 +286,11 @@ then reduces to diffing the two directories.
 ### The custom-keys switch
 
 Pivoting the machine from the shim's MOK-based Secure Boot keys to custom
-UEFI keys spans two **manual** steps separated by a reboot; nothing collects
-data, both mutate the boot configuration, hence `manual=True` and
-`reboot_after=True` on each.
+UEFI keys is part of the **default audit**: the two reboot-point steps
+(`reboot_after=True`) interrupt a plain `fwaudit run`, nothing collects
+data, and both mutate the boot configuration.  The undo —
+`rollback-custom-keys-switch` — is the sole manual step (`manual=True`):
+only meaningful between prepare and its reboot.
 
 `prepare-custom-keys-switch` queues the shim's MOK erasure
 (`mokutil --reset --root-pw` — the password MokManager asks for is root's,
@@ -297,6 +298,14 @@ so there is no interactive prompt for the audit to answer), then prints the
 operator-facing sequence: `systemctl reboot --firmware-setup`, accept the
 MOK erasure proposed by the shim (MokManager, password `root`), and boot
 back **without** enrolling any key.
+
+`rollback-custom-keys-switch` (manual, no reboot) cancels that pending
+erasure *before* its reboot: as long as the machine has not rebooted, the
+pending state exists only as the `MokAuth-605dab50-…` efivar mokutil
+wrote.  The step no-ops when the variable is absent ("no pending reset"),
+otherwise runs `mokutil --revoke-import` and re-checks the variable has
+disappeared — so an armed (but not yet rebooted) switch is safely
+disarmed, and the same check doubles as "not armed" confirmation.
 
 `finish-custom-keys-switch` runs after that reboot and refuses to touch
 anything until the machine is proven to be where the prepare step left it:
@@ -315,7 +324,7 @@ aborts the step and offers a `mv` into the audit tree rather than ever
 overwrite it) and `EFI/systemd/systemd-bootx64.efi` takes its place.  The
 step then prints the next reboot: a *normal* boot (`systemctl reboot`, not
 `--firmware-setup`) and enrollment of the custom UEFI keys from
-systemd-boot's menu.  Two further manual steps close the loop after that
+systemd-boot's menu.  Three further steps close the loop after that
 enrollment reboot:
 
 - **check-no-shim** fails unless `mokutil -l` is empty — only the shim
@@ -326,6 +335,9 @@ enrollment reboot:
 - **collect-custom-keys** re-runs the factory key dump into
   `bios/custom_keys/`, so the factory-vs-custom comparison is a mechanical
   diff of the two directories (MOK/MOKX are now empty — no shim).
+- **restore-shim** moves `BOOTX64.EFI.back` back over `BOOTX64.EFI`
+  (failing when there is no backup), so the machine ends the audit booting
+  with the original shim again.
 
 ### The HP attributes step
 
@@ -584,10 +596,12 @@ scripts/
       collect_chipsec.py   CHIPSEC platform tests (bios/chipsec.txt/.json)
       dump_firmware.py     raw SPI flash image (bios/spibios_*.bin; Intel/AMD)
       analyze_firmware.py  FwHunt scans of the images (bios/fwhunt/)
-      prepare_custom_keys_switch.py  mokutil --reset + reboot guide (manual)
-      finish_custom_keys_switch.py  verify Setup Mode/MOK, install systemd-boot (manual)
-      check_no_shim.py  verify shim-free boot; record bootctl status (manual)
-      collect_custom_keys.py  post-switch key dump (custom_keys/; manual)
+      prepare_custom_keys_switch.py  mokutil --reset + reboot guide
+      rollback_custom_keys_switch.py  cancel a pending MOK reset (manual)
+      finish_custom_keys_switch.py  verify Setup Mode/MOK, install systemd-boot
+      check_no_shim.py  verify shim-free boot; record bootctl status
+      collect_custom_keys.py  post-switch key dump (custom_keys/)
+      restore_shim.py  put the shim back from BOOTX64.EFI.back
       _secure_boot_keys.py  shared key-dump logic (not a step; reused by the
                             custom_keys step)
       _system_logs.py  shared before/after logic (not a step)
@@ -721,31 +735,42 @@ can coexist with a directory called `fw_audit/` — same pattern as
     reports whether the firmware blob changed), and snapshot the FwHunt
     rules dir (hash/list) alongside `logs/versions/` so scan provenance
     is complete.
-19. **prepare-custom-keys-switch** (manual, reboot): queues the shim's MOK
-    erasure (`mokutil --reset --root-pw`; root's password is the one
-    MokManager asks, so nothing is interactive) and prints the reboot
+19. **prepare-custom-keys-switch** (default chain, reboot): queues the
+    shim's MOK erasure (`mokutil --reset --root-pw`; root's password is the
+    one MokManager asks, so nothing is interactive) and prints the reboot
     guide — `systemctl reboot --firmware-setup`, accept the shim's MOK
     erasure (password `root`), boot back *without* enrolling any key.
     A failing `mokutil --reset` fails the step (there is nothing to accept
     at the next boot otherwise).
-20. **finish-custom-keys-switch** (manual, reboot): verifies the machine is
-    where prepare left it — firmware in Setup Mode (the `SetupMode` efivar
-    set) and `mokutil -l --short` showing nothing but the shim's built-in
-    `fedoraca` (listing archived as `bios/mok-short.txt`) — then backs up
-    `EFI/BOOT/BOOTX64.EFI` to `BOOTX64.EFI.back` (an existing `.back`
-    aborts, offering a `mv` into the audit tree, since it is the only shim
-    copy) and installs `EFI/systemd/systemd-bootx64.efi` in its place, so
-    the custom keys can be enrolled from systemd-boot's menu.  All four
-    pivot steps are `manual=True`: they mutate the boot configuration
-    and/or make no sense before the switch, so a plain `fwaudit run` never
-    runs them.
-21. **check-no-shim** (manual): the post-pivot proof — `mokutil -l` must be
-    empty (only the shim populates the MOK store; any certificate means a
-    shim booted again, and the step fails showing the listing), while
-    `bootctl status` is recorded unconditionally as `bios/bootctl.txt` (the
-    boot manager's own account of the boot; a missing artifact — no bootctl
-    — fails, a nonzero exit that still produced it is noted).
-22. **collect-custom-keys** (manual): re-runs the `collect-secure-boot-keys`
-    dump (shared `collect_keys`) into `bios/custom_keys/` after the switch,
-    so the factory-vs-custom comparison is a diff of the two directories;
-    MOK/MOKX are expected empty for lack of a shim.
+    (`rollback-custom-keys-switch`, below, disarms it before that reboot.)
+20. **finish-custom-keys-switch** (default chain, reboot): verifies the
+    machine is where prepare left it — firmware in Setup Mode (the
+    `SetupMode` efivar set) and `mokutil -l --short` showing nothing but
+    the shim's built-in `fedoraca` (listing archived as
+    `bios/mok-short.txt`) — then backs up `EFI/BOOT/BOOTX64.EFI` to
+    `BOOTX64.EFI.back` (an existing `.back` aborts, offering a `mv` into
+    the audit tree, since it is the only shim copy) and installs
+    `EFI/systemd/systemd-bootx64.efi` in its place, so the custom keys can
+    be enrolled from systemd-boot's menu.
+21. **rollback-custom-keys-switch** (manual, no reboot): the undo.  No-op
+    when the `MokAuth-605dab50-…` efivar is absent ("no pending reset");
+    otherwise revokes the pending erasure (`mokutil --revoke-import`) and
+    re-checks the variable is gone — an armed-but-unbooted switch is
+    safely disarmed from the running OS.
+22. **check-no-shim** (default chain): the post-pivot proof — `mokutil -l`
+    must be empty (only the shim populates the MOK store; any certificate
+    means a shim booted again, and the step fails showing the listing),
+    while `bootctl status` is recorded unconditionally as
+    `bios/bootctl.txt` (the boot manager's own account of the boot; a
+    missing artifact — no bootctl — fails, a nonzero exit that still
+    produced it is noted).
+23. **collect-custom-keys** (default chain): re-runs the
+    `collect-secure-boot-keys` dump (shared `collect_keys`) into
+    `bios/custom_keys/` after the switch, so the factory-vs-custom
+    comparison is a diff of the two directories; MOK/MOKX are expected
+    empty for lack of a shim.
+24. **restore-shim** (default chain): moves `BOOTX64.EFI.back` back over
+    `BOOTX64.EFI` so the machine boots with the original shim again once
+    the custom-keys work and its checks are done; fails when there is no
+    backup (the switch never installed systemd-boot, or it was already
+    restored).

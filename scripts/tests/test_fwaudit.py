@@ -163,6 +163,11 @@ FAKE_MOKUTIL = """#!/bin/sh
 case "$1" in
   --version) echo "mokutil fake 0.7.2" ;;
   --reset) echo "MOK reset request queued"; exit "${FAKE_MOKUTIL_RESET_RC:-0}" ;;
+  --revoke-import)
+    rc="${FAKE_MOKUTIL_REVOKE_RC:-0}"
+    [ "$rc" = "0" ] && rm -f "${FWAUDIT_EFIVARS}/MokAuth-605dab50-e046-4300-abb6-3dd810dd8b23"
+    echo "MOK import revoked"
+    exit "$rc" ;;
   -l)
     case "$2" in
       -a) echo "FAKE MOKUTIL SUMMARY" ;;
@@ -247,6 +252,15 @@ def _pop_env(name, old):
         os.environ.pop(name, None)
     else:
         os.environ[name] = old
+
+
+def _rm(*paths):
+    """Unlink ``paths`` if they still exist (steps may have consumed them)."""
+    for p in paths:
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
 
 
 def hpsetup_bytes(product, *, bom=True, blank=False, crlf=True, utf16=True):
@@ -419,6 +433,39 @@ class FwauditTestCase(unittest.TestCase):
                 self.addCleanup(os.unlink, path)
         return shim, systemd
 
+    def set_mokauth(self, present=True):
+        """Write (or clear) the MokAuth efivar: "a MOK switch is armed"."""
+        var = os.path.join(self._efivars,
+                           "MokAuth-605dab50-e046-4300-abb6-3dd810dd8b23")
+        if present and not os.path.exists(var):
+            with open(var, "wb") as fh:
+                fh.write(b"\x07\x00\x00\x00\x01")
+            self.addCleanup(_rm, var)
+        elif not present and os.path.exists(var):
+            os.unlink(var)
+
+    def pivot_ready(self):
+        """Arm the fake ESP/efivars so the whole pivot chain can succeed."""
+        self.set_setup_mode()
+        self.loader_files()
+
+    def run_to_completion(self):
+        """Run the whole audit — pivot reboots included — to completion.
+
+        A plain 'run' stops at prepare-custom-keys-switch (a reboot point);
+        resume with 'next' like an operator would until "audit complete".
+        Returns the (rc, out, err) of the last command.
+        """
+        self.pivot_ready()
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0, err)
+        for _ in range(6):
+            if "audit complete" in err:
+                break
+            rc, out, err = run_cli(["next"], self._root)
+            self.assertEqual(rc, 0, err)
+        return rc, out, err
+
 
 class CliEndToEndTest(FwauditTestCase):
     def test_init_creates_scaffolding_and_manifest(self):
@@ -458,7 +505,8 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(step_log.count("exit 0 ==="), 1)
 
     def test_run_collects_dmi_dumps(self):
-        rc, out, err = run_cli(["run"], self._root)
+        # the whole audit — custom-keys pivot and its two reboots included
+        rc, out, err = self.run_to_completion()
         self.assertEqual(rc, 0)
         self.assertIn("audit complete", err)
         host = self.host_dir()
@@ -474,14 +522,15 @@ class CliEndToEndTest(FwauditTestCase):
                      "collect-efivars", "collect-tpm",
                      "recompute-pcr", "collect-chipsec",
                      "dump-firmware", "analyze-firmware",
+                     "prepare-custom-keys-switch", "finish-custom-keys-switch",
+                     "check-no-shim", "collect-custom-keys", "restore-shim",
                      "collect-system-logs-after"):
             log = self.read_file("state/log/%s.log" % name)
             self.assertEqual(log.count("run %s ===" % name), 1, name)
             self.assertEqual(log.count("exit 0 ==="), 1, name)
 
     def test_run_collects_system_logs(self):
-        run_cli(["init"], self._root)
-        rc, out, err = run_cli(["run"], self._root)
+        rc, out, err = self.run_to_completion()
         self.assertEqual(rc, 0)
         # before/after: each snapshot's dmesg + current-boot journal
         self.assertEqual(self.read_file("logs/dmesg-before.txt"), "FAKE DMESG\n")
@@ -862,7 +911,7 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(term.count("host:    LENOVO"), 2)      # one per status
 
     def test_run_without_args_from_fresh_root(self):
-        rc, out, err = run_cli(["run"], self._root)
+        rc, out, err = self.run_to_completion()
         self.assertEqual(rc, 0)
         self.assertIn("audit complete", err)
         self.assertTrue(
@@ -937,33 +986,12 @@ class CliEndToEndTest(FwauditTestCase):
         finally:
             os.environ.pop("FWAUDIT_ROOT", None)
 
-    # -- custom-keys switch (manual steps) ------------------------------------
-
-    def test_manual_steps_are_opt_in(self):
-        run_cli(["init"], self._root)
-        rc, out, err = run_cli(["run"], self._root)
-        self.assertEqual(rc, 0)
-        self.assertIn("audit complete", err)
-        # the pivot steps never run in a plain 'run'…
-        for step in ("prepare-custom-keys-switch", "finish-custom-keys-switch",
-                     "check-no-shim", "collect-custom-keys"):
-            self.assertFalse(os.path.exists(os.path.join(
-                self.host_dir(), "state", "done", step)), step)
-        # …but 'status' surfaces them so they can be invoked explicitly
-        rc, out, err = run_cli(["status"], self._root)
-        self.assertEqual(rc, 0)
-        self.assertIn("manual:", err)
-        self.assertIn("prepare-custom-keys-switch, finish-custom-keys-switch", err)
-        self.assertIn("check-no-shim, collect-custom-keys", err)
-        # explicit run needs no --force, and completes as a reboot point
-        rc, out, err = run_cli(["run", "prepare-custom-keys-switch"], self._root)
-        self.assertEqual(rc, 0)
-        self.assertTrue(os.path.exists(os.path.join(
-            self.host_dir(), "state", "done", "prepare-custom-keys-switch")))
+    # -- custom-keys switch (default-chain steps + the manual rollback) --------
 
     def test_prepare_custom_keys_switch(self):
         run_cli(["init"], self._root)
-        rc, out, err = run_cli(["run", "prepare-custom-keys-switch"], self._root)
+        rc, out, err = run_cli(["run", "prepare-custom-keys-switch", "--force"],
+                               self._root)
         self.assertEqual(rc, 0)
         self.assertIn("systemctl reboot --firmware-setup", err)
         self.assertIn("password", err)
@@ -975,7 +1003,7 @@ class CliEndToEndTest(FwauditTestCase):
         os.environ["FAKE_MOKUTIL_RESET_RC"] = "5"
         self.addCleanup(_pop_env, "FAKE_MOKUTIL_RESET_RC", None)
         run_cli(["init"], self._root)
-        rc, out, err = run_cli(["run", "prepare-custom-keys-switch"], self._root)
+        rc, out, err = run_cli(["run", "prepare-custom-keys-switch", "--force"], self._root)
         self.assertEqual(rc, 5)
         self.assertIn("mokutil --reset failed", err)
         self.assertFalse(os.path.exists(os.path.join(
@@ -985,7 +1013,7 @@ class CliEndToEndTest(FwauditTestCase):
         self.set_setup_mode()
         shim, systemd = self.loader_files()
         run_cli(["init"], self._root)
-        rc, out, err = run_cli(["run", "finish-custom-keys-switch"], self._root)
+        rc, out, err = run_cli(["run", "finish-custom-keys-switch", "--force"], self._root)
         self.assertEqual(rc, 0)
         # the shim was backed up first, then systemd-boot installed in its place
         with open(shim) as fh:
@@ -1003,7 +1031,7 @@ class CliEndToEndTest(FwauditTestCase):
     def test_finish_requires_setup_mode(self):
         shim, systemd = self.loader_files()
         run_cli(["init"], self._root)
-        rc, out, err = run_cli(["run", "finish-custom-keys-switch"], self._root)
+        rc, out, err = run_cli(["run", "finish-custom-keys-switch", "--force"], self._root)
         self.assertEqual(rc, 1)
         self.assertIn("Setup Mode", err)
         with open(shim) as fh:
@@ -1017,7 +1045,7 @@ class CliEndToEndTest(FwauditTestCase):
                                             "myca: deadbeef")
         self.addCleanup(_pop_env, "FAKE_MOKUTIL_SHORT", None)
         run_cli(["init"], self._root)
-        rc, out, err = run_cli(["run", "finish-custom-keys-switch"], self._root)
+        rc, out, err = run_cli(["run", "finish-custom-keys-switch", "--force"], self._root)
         self.assertEqual(rc, 1)
         self.assertIn("myca", err)
         self.assertIn("MOK store still holds", err)
@@ -1031,7 +1059,7 @@ class CliEndToEndTest(FwauditTestCase):
         os.environ["FAKE_MOKUTIL_SHORT"] = ""          # nothing at all listed
         self.addCleanup(_pop_env, "FAKE_MOKUTIL_SHORT", None)
         run_cli(["init"], self._root)
-        rc, out, err = run_cli(["run", "finish-custom-keys-switch"], self._root)
+        rc, out, err = run_cli(["run", "finish-custom-keys-switch", "--force"], self._root)
         self.assertEqual(rc, 1)
         self.assertIn("no fedoraca", err)
 
@@ -1043,7 +1071,7 @@ class CliEndToEndTest(FwauditTestCase):
             fh.write("KEEP")
         self.addCleanup(os.unlink, backup)
         run_cli(["init"], self._root)
-        rc, out, err = run_cli(["run", "finish-custom-keys-switch"], self._root)
+        rc, out, err = run_cli(["run", "finish-custom-keys-switch", "--force"], self._root)
         self.assertEqual(rc, 1)
         self.assertIn("BOOTX64.EFI.back already exists", err)
         self.assertIn("mv %s" % backup, err)           # copy-pastable remedy
@@ -1055,13 +1083,13 @@ class CliEndToEndTest(FwauditTestCase):
     def test_finish_fails_without_loader_files(self):
         self.set_setup_mode()
         run_cli(["init"], self._root)
-        rc, out, err = run_cli(["run", "finish-custom-keys-switch"], self._root)
+        rc, out, err = run_cli(["run", "finish-custom-keys-switch", "--force"], self._root)
         self.assertEqual(rc, 1)
         self.assertIn("BOOTX64.EFI", err)
 
     def test_check_no_shim_happy(self):
         run_cli(["init"], self._root)
-        rc, out, err = run_cli(["run", "check-no-shim"], self._root)
+        rc, out, err = run_cli(["run", "check-no-shim", "--force"], self._root)
         self.assertEqual(rc, 0)
         self.assertIn("MOK list is empty", err)
         record = self.read_file("bios/bootctl.txt")
@@ -1077,7 +1105,7 @@ class CliEndToEndTest(FwauditTestCase):
         os.environ["FAKE_MOKUTIL_LIST"] = "-----BEGIN CERTIFICATE-----\nFAKE MOK"
         self.addCleanup(_pop_env, "FAKE_MOKUTIL_LIST", None)
         run_cli(["init"], self._root)
-        rc, out, err = run_cli(["run", "check-no-shim"], self._root)
+        rc, out, err = run_cli(["run", "check-no-shim", "--force"], self._root)
         self.assertEqual(rc, 1)
         self.assertIn("a shim booted again", err)
         self.assertIn("FAKE MOK", err)
@@ -1098,7 +1126,7 @@ class CliEndToEndTest(FwauditTestCase):
         old = os.environ.get("PATH", "")
         os.environ["PATH"] = dirn
         self.addCleanup(os.environ.__setitem__, "PATH", old)
-        rc, out, err = run_cli(["run", "check-no-shim"], self._root)
+        rc, out, err = run_cli(["run", "check-no-shim", "--force"], self._root)
         self.assertEqual(rc, 1)
         self.assertIn("bootctl did not produce", err)
         self.assertFalse(os.path.exists(os.path.join(
@@ -1106,7 +1134,7 @@ class CliEndToEndTest(FwauditTestCase):
 
     def test_collect_custom_keys(self):
         run_cli(["init"], self._root)
-        rc, out, err = run_cli(["run", "collect-custom-keys"], self._root)
+        rc, out, err = run_cli(["run", "collect-custom-keys", "--force"], self._root)
         self.assertEqual(rc, 0)
         for name, key in {"pk": "PK", "kek": "KEK", "db": "DB", "dbx": "DBX",
                           "mok": "MOK", "mokx": "MOKX"}.items():
@@ -1117,6 +1145,66 @@ class CliEndToEndTest(FwauditTestCase):
                          "FAKE MOKUTIL SUMMARY\n")
         self.assertTrue(os.path.exists(os.path.join(
             self.host_dir(), "state", "done", "collect-custom-keys")))
+
+    def test_rollback_custom_keys_switch(self):
+        self.set_mokauth()                      # a pending MOK reset exists
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "rollback-custom-keys-switch"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("revoked", err)
+        self.assertFalse(os.path.exists(os.path.join(
+            self._efivars, "MokAuth-605dab50-e046-4300-abb6-3dd810dd8b23")))
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "rollback-custom-keys-switch")))
+        # it is a manual step, so it never ran in the initial plain 'run'
+        log = self.read_file("state/log/rollback-custom-keys-switch.log")
+        self.assertIn("mokutil --revoke-import", log)
+
+    def test_rollback_custom_keys_switch_nothing_pending(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "rollback-custom-keys-switch"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("no pending MOK reset", err)
+
+    def test_rollback_custom_keys_switch_revoke_failure(self):
+        self.set_mokauth()
+        os.environ["FAKE_MOKUTIL_REVOKE_RC"] = "5"
+        self.addCleanup(_pop_env, "FAKE_MOKUTIL_REVOKE_RC", None)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "rollback-custom-keys-switch"], self._root)
+        self.assertEqual(rc, 5)
+        self.assertIn("was not revoked", err)
+        # the pending reset is still there (the fake did not clear it: the
+        # real failure path leaves the machine armed)
+        self.assertTrue(os.path.exists(os.path.join(
+            self._efivars, "MokAuth-605dab50-e046-4300-abb6-3dd810dd8b23")))
+
+    def test_restore_shim(self):
+        run_cli(["init"], self._root)
+        # the state finish-custom-keys-switch leaves: shim moved aside as .back,
+        # systemd-boot installed as BOOTX64.EFI
+        shim, systemd = self.loader_files()
+        backup = self.esp("EFI", "BOOT", "BOOTX64.EFI.back")
+        with open(backup, "w") as fh:
+            fh.write("FAKE SHIM")
+        with open(shim, "w") as fh:
+            fh.write("FAKE SYSTEMD-BOOT")
+        self.addCleanup(_rm, backup)
+        rc, out, err = run_cli(["run", "restore-shim", "--force"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("shim restored", err)
+        with open(shim) as fh:
+            self.assertEqual(fh.read(), "FAKE SHIM")        # shim is back
+        self.assertFalse(os.path.exists(backup))            # .back consumed
+
+    def test_restore_shim_fails_without_backup(self):
+        self.loader_files()                         # no .back anywhere
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "restore-shim", "--force"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("no shim backup", err)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "restore-shim")))
 
 
 class StateMachineTest(FwauditTestCase):
@@ -1140,7 +1228,11 @@ class StateMachineTest(FwauditTestCase):
         def test_c(state):
             return 0
 
-        cls._steps = ["test-a", "test-b", "test-c"]
+        @registry.register(description="opt-in test step", manual=True)
+        def test_manual(state):
+            return 0
+
+        cls._steps = ["test-a", "test-b", "test-c", "test-manual"]
 
     @classmethod
     def tearDownClass(cls):
@@ -1150,9 +1242,12 @@ class StateMachineTest(FwauditTestCase):
 
     def setUp(self):
         super().setUp()
-        run_cli(["init"], self._root)      # scaffolding
-        # advance through the real steps (collect-system-logs-before, collect-dmi,
-        # collect-system-logs-after) until the first test-only step is pending
+        self.set_setup_mode()           # the pivot steps are part of the chain
+        self.loader_files()             #   and need the fake ESP to succeed
+        run_cli(["init"], self._root)   # scaffolding
+        # advance through the real steps (incl. the custom-keys pivot: collect-
+        # system-logs-before, ..., restore-shim, collect-system-logs-after)
+        # until the first test-only step is pending
         st = self.state()
         while st.current() != "test-a":
             rc, out, err = run_cli(["next"], self._root)
@@ -1210,6 +1305,18 @@ class StateMachineTest(FwauditTestCase):
         st = self.state()
         self.assertFalse(st.is_done("test-fail"))
         self.assertEqual(st.current(), "test-fail")  # retryable
+
+    def test_manual_steps_are_skipped_by_the_default_chain(self):
+        st = self.state()
+        self.assertEqual(st.current(), "test-a")
+        self.assertFalse(st.is_done("test-manual"))
+        # an explicit run works without --force (manual steps bypass the
+        # pending-order guard)
+        rc, out, err = run_cli(["run", "test-manual"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertTrue(self.state().is_done("test-manual"))
+        # the chain never scheduled it, so 'next' still resumes at test-a
+        self.assertEqual(self.state().current(), "test-a")
 
 
 class CpuVendorTest(unittest.TestCase):

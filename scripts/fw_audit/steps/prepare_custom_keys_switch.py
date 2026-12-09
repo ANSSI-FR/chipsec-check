@@ -15,8 +15,10 @@ Setup Mode and the empty MOK, installs systemd-boot in the shim's place,
 and guides the enrollment of the custom keys.
 
 The step mutates the boot configuration and interrupts the audit with a
-reboot, so it is **manual**: it never runs in a plain ``fwaudit run`` —
-invoke it explicitly, follow the firmware steps, then ``fwaudit next``.
+reboot, so it is a **reboot point** of the default audit — a plain
+``fwaudit run`` stops after it and resumes with ``fwaudit next`` after the
+firmware steps.  ``rollback-custom-keys-switch`` (manual) undoes the queued
+reset before the reboot, if needed.
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ starts:
 
 
 @register(description="queue the shim's MOK erasure (mokutil --reset) and reboot",
-          manual=True, reboot_after=True)
+          reboot_after=True)
 def prepare_custom_keys_switch(state: State) -> int:
     rc = state.run_cmd(STEP, ["mokutil", "--reset", "--root-pw"])
     if rc != 0:

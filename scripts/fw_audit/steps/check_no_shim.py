@@ -14,9 +14,10 @@ evidence even when the MOK check fails.  A bootctl that produces no
 artifact (tool missing) fails the step; a nonzero exit that still produced
 the record is noted, not fatal.
 
-Like the pivot steps it verifies, this step is **manual**: it is only
-meaningful after the switch (it fails on any shim-booted machine), so it
-never runs in a plain ``fwaudit run``.
+Like the pivot steps it verifies, this step is part of the **default
+audit** chain (after ``finish-custom-keys-switch`` and its enrollment
+reboot): it is only meaningful after the switch, and it fails on any
+shim-booted machine.
 
 ``collect-custom-keys`` (its sibling) archives the newly enrolled key
 databases under ``bios/custom_keys/`` for the factory-vs-custom diff.
@@ -64,8 +65,7 @@ def _fail(state: State, lines) -> int:
     return 1
 
 
-@register(description="verify the machine boots without the shim; record bootctl",
-          manual=True)
+@register(description="verify the machine boots without the shim; record bootctl")
 def check_no_shim(state: State) -> int:
     log_version(state, "mokutil")
     log_version(state, "bootctl")

@@ -19,7 +19,8 @@ menu.  The step ends with the reboot command that triggers that enrollment
 
 Each validation archives its evidence (the ``mokutil -l --short`` output
 goes to ``bios/mok-short.txt``).  Like its prepare counterpart this step is
-**manual**: it never runs in a plain ``fwaudit run``.
+a **reboot point** of the default audit: ``fwaudit run`` stops after it and
+resumes with ``fwaudit next`` after the keys were enrolled.
 
 ``$FWAUDIT_ESP`` overrides the ESP mount point (``/efi``, as used by
 ``/efi/HpSetup.txt``); ``$FWAUDIT_EFIVARS`` the efivarfs tree (tests).
@@ -94,7 +95,7 @@ def _fail(state: State, lines: Sequence[str]) -> int:
 
 
 @register(description="verify Setup Mode + cleared MOK, install systemd-boot; reboot to enroll",
-          manual=True, reboot_after=True)
+          reboot_after=True)
 def finish_custom_keys_switch(state: State) -> int:
     efivars = Path(os.environ.get(FWAUDIT_EFIVARS) or DEFAULT_EFIVARS)
     if not _setup_mode(efivars):

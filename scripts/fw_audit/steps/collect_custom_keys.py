@@ -11,10 +11,10 @@ them); the pk/kek/db/dbx listings show the custom keys the machine now boots
 with.  Note the collection is one tool call per database, so a missing
 database (e.g. an unset mokx) records an empty file rather than an error.
 
-This step is **manual**, like the pivot steps it follows: certificate
-lifetimes and the exact enroll flow are operator decisions, so a plain
-``fwaudit run`` never runs it — invoke ``fwaudit run collect-custom-keys``
-after ``check-no-shim`` confirms the new boot path.
+This step is part of the **default audit** chain, after the switch
+(``check-no-shim`` first): the custom-keys workflow culminates in these
+two archives, so a plain ``fwaudit run`` runs them like any collection
+step.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ from ._secure_boot_keys import collect_keys
 STEP = "collect-custom-keys"
 
 
-@register(description="dump the Secure Boot keys (mokutil) into bios/custom_keys",
-          manual=True)
+@register(description="dump the Secure Boot keys (mokutil) into bios/custom_keys")
 def collect_custom_keys(state: State) -> int:
     return collect_keys(state, STEP, state.bios_dir / "custom_keys")
