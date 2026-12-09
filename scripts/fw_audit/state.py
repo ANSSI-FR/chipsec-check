@@ -9,6 +9,7 @@ Layout of one audit (root defaults to ``/srv``):
   state/
     manifest.json                 # machine identity snapshot (written at init)
     current                       # next step to run ("done" when finished)
+    skip                          # steps the operator bypassed ('fwaudit skip')
     done/<step>                   # completion markers (timestamped)
     log/<step>.log                # append-only per-step output
 
@@ -26,7 +27,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from . import __version__
 from .cpu import read_cpu_vendor
@@ -209,6 +210,41 @@ class State:
             raise AuditError("cannot record progress before initialization")
         self.done_dir.mkdir(parents=True, exist_ok=True)
         (self.done_dir / name).write_text("exit 0\n" + _timestamp() + "\n")
+
+    # -- skip list -----------------------------------------------------------
+
+    @property
+    def skip_path(self) -> Path:
+        return self.state_dir / "skip"
+
+    def skip_list(self) -> List[str]:
+        """Names currently on the skip list (``state/skip``, one per line)."""
+        try:
+            text = self.skip_path.read_text()
+        except FileNotFoundError:
+            return []
+        return [ln.strip() for ln in text.splitlines() if ln.strip()]
+
+    def is_skipped(self, name: str) -> bool:
+        if self.host_dir is None:
+            return False  # no skip list before the host tree exists
+        return name in self.skip_list()
+
+    def add_skip(self, name: str) -> None:
+        """Add ``name`` to the skip list (idempotent)."""
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        names = self.skip_list()
+        if name not in names:
+            names.append(name)
+            self.skip_path.write_text("".join("%s\n" % n for n in names))
+
+    def remove_skip(self, name: str) -> None:
+        """Drop ``name`` from the skip list if present (idempotent)."""
+        names = self.skip_list()
+        if name in names:
+            names.remove(name)
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            self.skip_path.write_text("".join("%s\n" % n for n in names))
 
     # -- logging --------------------------------------------------------------
 

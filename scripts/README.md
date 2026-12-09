@@ -95,6 +95,8 @@ fwaudit status            # show where the audit stands on this machine
 fwaudit next              # run the next pending step
 fwaudit run [STEP]        # run STEP; without an argument, run all pending
                           # steps until a reboot point or an error is reached
+fwaudit skip [STEP]       # add STEP (default: the pending one) to the skip
+                          # list; the chain bypasses it until run explicitly
 ```
 
 The output root defaults to `/srv` and can be overridden with the
@@ -149,6 +151,7 @@ collected *dumps* still come from dmidecode. With:
   state/
     manifest.json           # machine identity snapshot (dmi + cpu family), written at init
     current                 # next step to run ("done" when finished)
+    skip                    # steps bypassed by the chain ('fwaudit skip')
     done/<step>             # completion markers
     log/<step>.log          # append-only per-step output
     system-logs.json        # audit-start timestamp (brackets the journal window)
@@ -163,6 +166,10 @@ run and require a reboot before continuing).
 The runner only executes the pending step (see `status`/`current`),
 re-runs require `--force`, and per-step output is appended under
 `state/log/<step>.log` while collected files land in `hardware/`, `bios/`, …
+`fwaudit skip [STEP]` puts a step on the `state/skip` list — the dynamic
+counterpart to `manual`: the chain bypasses it until it is run explicitly
+(`fwaudit run <step>` lifts the skip).  Without an argument it skips the
+pending step.
 Every collection step also snapshots the version of each tool it runs into
 `logs/versions/<tool>.txt`, so each dump's provenance is on hand.
 The terminal is deliberately quiet: one status line per step on stderr, all of

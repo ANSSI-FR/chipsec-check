@@ -8,6 +8,9 @@ registered via ``@register``.  The runner takes care of:
 - never running **manual** steps in the default chain: ``manual=True`` steps
   (e.g. the custom-keys pivot) only run when invoked explicitly with
   ``fwaudit run <step>``,
+- never running **skipped** steps either: the dynamic counterpart to manual,
+  `fwaudit skip <step>` puts a step on the `state/skip` list, where it is
+  bypassed until an explicit ``fwaudit run <step>`` (which lifts the skip),
 - appending a ``=== <timestamp> … ===`` header/footer to ``state/log/<step>.log``,
 - marking the step done and advancing ``state/current`` on success,
 - stopping with a distinct message after a ``reboot_after`` step so the
@@ -66,24 +69,36 @@ def step_names() -> List[str]:
 
 
 def pending_step(state: State) -> Optional[str]:
-    """Name of the step that should run next, or ``None`` when done."""
+    """Name of the step that should run next, or ``None`` when done.
+
+    Manual and skipped steps are never returned: they sit outside the default
+    chain (the operator runs them explicitly, and skipped steps additionally
+    stay on ``state/skip`` until explicitly run).  A completed step is never
+    returned either.
+    """
     if not state.manifest_exists():
         steps = ordered_steps()
         return steps[0].name if steps else None
     cur = state.current()
-    if cur and cur != "done" and not state.is_done(cur):
-        return cur
     if cur == "done":
         return None
+    if cur and not state.is_done(cur):
+        # the resume point is authoritative — even for manual and completed
+        # steps (a failed manual step stays current for 'next' to retry) —
+        # except when it is a skipped step, which is bypassed like any other.
+        if STEPS.get(cur) is None or not state.is_skipped(cur):
+            return cur
     for step in ordered_steps():
-        if not step.manual and not state.is_done(step.name):
+        if not step.manual and not state.is_skipped(step.name) \
+                and not state.is_done(step.name):
             return step.name
     return None
 
 
 def _advance(state: State) -> None:
     remaining = [s.name for s in ordered_steps()
-                 if not s.manual and not state.is_done(s.name)]
+                 if not s.manual and not state.is_skipped(s.name)
+                 and not state.is_done(s.name)]
     state.set_current(remaining[0] if remaining else "done")
 
 
@@ -104,9 +119,16 @@ def run_step(state: State, name: str, force: bool = False) -> int:
         raise AuditError(
             "unknown step %r; known steps: %s" % (name, ", ".join(step_names()))
         )
+    was_skipped = state.is_skipped(name)
+    if was_skipped:
+        # an explicit run lifts the skip: the operator asked for this step,
+        # so it joins the normal chain again (a plain 'run'/'next' never
+        # reaches it — pending_step bypasses skipped steps)
+        state.remove_skip(name)
+        state.note("[fwaudit] %s: un-skipped (explicit run)" % name)
     if state.is_done(name) and not force:
         raise AuditError("step %r already completed; use --force to re-run" % name)
-    if not force and not step.manual:
+    if not force and not step.manual and not was_skipped:
         pending = pending_step(state)
         if pending != name:
             hint = "the audit is complete" if pending is None \

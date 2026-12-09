@@ -162,6 +162,14 @@ register`; `fw_audit.steps` carries no re-exports).  The runner provides:
   plain `fwaudit run` completes without ever touching them.  The operator
   runs them explicitly (`fwaudit run <step>`, no `--force` needed);
   `status` lists the not-yet-completed ones under `manual:`.
+- **Skipped steps**: the *dynamic* counterpart to manual — `fwaudit skip`
+  puts a step on the `state/skip` list, where `pending_step`/`_advance`
+  bypass it exactly like a manual step, and `status` lists it under
+  `skipped:`.  An explicit `fwaudit run <step>` lifts the skip (removes it
+  from the list) and runs the step — so a temporarily-skipped step is
+  re-included without fiddling with the file.  Skipping a completed or
+  unknown step is refused; `fwaudit skip` with no argument marks the
+  pending step (and re-points `state/current` past it).
 - **Reboot points**: a step with `reboot_after=True` still completes, but
   `run`/`next` stop afterwards and print a "reboot required" message; the
   next invocation resumes at `state/current`.  No automatic reboot

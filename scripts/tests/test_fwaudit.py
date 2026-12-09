@@ -1206,6 +1206,32 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertFalse(os.path.exists(os.path.join(
             self.host_dir(), "state", "done", "restore-shim")))
 
+    def test_skip_pivot_steps_completes_the_audit_in_one_run(self):
+        # 'fwaudit skip' is the dynamic counterpart of manual: skip the two
+        # reboot steps and restore-shim, and the whole audit completes in a
+        # single run — no pivot reboots, no failures.
+        run_cli(["init"], self._root)
+        for step in ("prepare-custom-keys-switch", "finish-custom-keys-switch",
+                     "restore-shim"):
+            rc, out, err = run_cli(["skip", step], self._root)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("SKIPPED", err)
+        rc, out, err = run_cli(["status"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("skipped:", err)              # surfaced to the operator
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("audit complete", err)
+        for step in ("prepare-custom-keys-switch", "finish-custom-keys-switch",
+                     "restore-shim"):
+            self.assertFalse(os.path.exists(os.path.join(
+                self.host_dir(), "state", "done", step)), step)
+        # the post-pivot verification still ran (it does not need the pivot)
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "bios", "bootctl.txt")))
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "bios", "custom_keys", "summary.txt")))
+
 
 class StateMachineTest(FwauditTestCase):
     """Register temporary steps to exercise reboot/strictness logic."""
@@ -1317,6 +1343,68 @@ class StateMachineTest(FwauditTestCase):
         self.assertTrue(self.state().is_done("test-manual"))
         # the chain never scheduled it, so 'next' still resumes at test-a
         self.assertEqual(self.state().current(), "test-a")
+
+    def test_skip_removes_step_from_chain(self):
+        # skip the reboot-point test-b: the chain sails through to test-c
+        st = self.state()
+        self.assertEqual(st.current(), "test-a")
+        rc, out, err = run_cli(["skip", "test-b"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("SKIPPED", err)
+        self.assertIn("test-b", st.skip_list())
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("audit complete", err)
+        st = self.state()
+        self.assertTrue(st.is_done("test-a"))
+        self.assertFalse(st.is_done("test-b"))   # never ran
+        self.assertTrue(st.is_done("test-c"))    # reboot point was bypassed
+
+    def test_skip_no_arg_marks_the_pending_step(self):
+        st = self.state()
+        self.assertEqual(st.current(), "test-a")
+        rc, out, err = run_cli(["skip"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("skipping the pending step 'test-a'", err)
+        st = self.state()
+        self.assertIn("test-a", st.skip_list())
+        self.assertEqual(st.current(), "test-b")   # resume point advanced
+
+    def test_explicit_run_lifts_a_skip(self):
+        run_cli(["skip", "test-b"], self._root)
+        st = self.state()
+        self.assertIn("test-b", st.skip_list())
+        # explicit run needs no --force and un-skips, like a manual step
+        rc, out, err = run_cli(["run", "test-b"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("un-skipped", err)
+        st = self.state()
+        self.assertNotIn("test-b", st.skip_list())
+        self.assertTrue(st.is_done("test-b"))
+
+    def test_skip_rejects_unknown_and_done_steps(self):
+        rc, out, err = run_cli(["skip", "no-such-step"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("unknown step", err)
+        rc, out, err = run_cli(["skip", "init"], self._root)   # already done
+        self.assertEqual(rc, 1)
+        self.assertIn("already completed", err)
+        self.assertEqual(self.state().current(), "test-a")    # untouched
+
+    def test_skip_with_everything_skipped(self):
+        for step in ("test-a", "test-b", "test-c"):
+            rc, out, err = run_cli(["skip", step], self._root)
+            self.assertEqual(rc, 0, err)
+        # nothing left to mark as the pending step
+        rc, out, err = run_cli(["skip"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("nothing pending to skip", err)
+        # the chain is empty, so a plain run reports the audit complete
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("audit complete", err)
+        for step in ("test-a", "test-b", "test-c"):
+            self.assertFalse(self.state().is_done(step), step)
 
 
 class CpuVendorTest(unittest.TestCase):

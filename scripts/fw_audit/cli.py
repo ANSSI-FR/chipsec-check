@@ -5,6 +5,9 @@
   fwaudit next              run the next pending step
   fwaudit run [STEP]        run STEP; without an argument, run all pending
                             steps until a reboot point or an error is reached
+  fwaudit skip [STEP]       add STEP (default: the pending step) to the skip
+                            list; skipped steps are bypassed by the chain
+                            until an explicit 'fwaudit run <STEP>' lifts it
 
 Output goes under ``$FWAUDIT_ROOT`` (default ``/srv``); ``--root`` overrides
 it.  Per-step output is appended to ``state/log/<step>.log`` and collected
@@ -19,7 +22,8 @@ from typing import Optional
 
 from . import __version__, steps  # noqa: F401  (importing steps registers them)
 from .dmi import DmiError
-from .registry import (STEPS, ordered_steps, pending_step, run_pending, run_step)
+from .registry import (STEPS, _advance, ordered_steps, pending_step,
+                       run_pending, run_step, step_names)
 from .state import (FWAUDIT_ROOT, DEFAULT_ROOT, AuditError, NotInitialized, State,
                     resolve_root)
 
@@ -64,6 +68,11 @@ def cmd_status(args, state: State) -> int:
     if manual:
         state.note("manual:  %s (opt-in; run them with 'fwaudit run')"
                    % ", ".join(manual))
+    skipped = [s.name for s in ordered_steps()
+               if state.is_skipped(s.name) and not state.is_done(s.name)]
+    if skipped:
+        state.note("skipped: %s (bypass the chain; 'fwaudit run' lifts the "
+                   "skip)" % ", ".join(skipped))
     return 0
 
 
@@ -92,6 +101,34 @@ def cmd_run(args, state: State) -> int:
     if target:
         return run_step(state, target, force=args.force)
     return run_pending(state)
+
+
+def cmd_skip(args, state: State) -> int:
+    """Put a step on the skip list: the chain bypasses it (like a manual
+    step) until an explicit ``fwaudit run <step>`` lifts the skip."""
+    state.require_initialized()
+    name = args.step
+    if name is None:
+        name = pending_step(state)
+        if name is None:
+            state.note("[fwaudit] audit complete: nothing pending to skip")
+            return 0
+        state.note("[fwaudit] skipping the pending step %r" % name)
+    if name not in STEPS:
+        raise AuditError("unknown step %r; known steps: %s"
+                         % (name, ", ".join(step_names())))
+    if state.is_done(name):
+        raise AuditError("step %r already completed; nothing to skip" % name)
+    if state.is_skipped(name):
+        state.note("[fwaudit] %s: already skipped" % name)
+        return 0
+    state.add_skip(name)
+    # keep the resume point honest: move it past the now-skipped step
+    _advance(state)
+    state.note("[fwaudit] %s: SKIPPED — not run by 'run'/'next'; run it "
+               "explicitly ('fwaudit run %s') to lift the skip"
+               % (name, name))
+    return 0
 
 
 def _description(name: str) -> str:
@@ -134,6 +171,13 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--force", action="store_true",
                      help="allow running a step out of order or re-running a done one")
     run.set_defaults(func=cmd_run)
+
+    skip = sub.add_parser("skip", parents=[root_anywhere],
+                          help="skip a step (default: the pending step)")
+    skip.add_argument("step", nargs="?", default=None,
+                      metavar="STEP",
+                      help="step to skip (default: the pending step)")
+    skip.set_defaults(func=cmd_skip)
 
     return parser
 
