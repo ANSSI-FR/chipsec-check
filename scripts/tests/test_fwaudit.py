@@ -245,7 +245,8 @@ exit "${FAKE_SIGN_RC:-0}"
 
 FAKE_CHIPSEC_MAIN = """#!/bin/sh
 # fake chipsec_main: -h probes the version; otherwise writes the -j <file>
-# JSON, prints a transcript, and exits with $FAKE_CHIPSEC_RC (default 0).
+# JSON, prints a transcript (plus an unsupported-platform line when
+# $FAKE_CHIPSEC_UNSUPPORTED is set), and exits with $FAKE_CHIPSEC_RC (0).
 if [ "$1" = "-h" ]; then
   echo "[CHIPSEC] Version  : 2.10.0"
   echo "usage: chipsec_main [options]"
@@ -259,6 +260,8 @@ done
 [ -n "$out" ] && echo '{"chipsec.modules.common.bios_wp":{"result":"NotApplicable"}}' > "$out"
 echo "[CHIPSEC] Version  : 2.10.0"
 echo "[CHIPSEC] fake chipsec_main transcript"
+[ -n "$FAKE_CHIPSEC_UNSUPPORTED" ] && \\
+  echo "ERROR: Platform is not supported (Unknown Platform: VID = 0x8086, DID = 0xB000)"
 exit "${FAKE_CHIPSEC_RC:-0}"
 """
 
@@ -859,6 +862,20 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertTrue(os.path.exists(os.path.join(self.host_dir(), "bios",
                                                     "chipsec.json")))
         self.assertIn("exited 16", self.read_file("logs/steps/collect-chipsec.log"))
+
+    def test_chipsec_unsupported_platform_warns(self):
+        # "Platform is not supported" in the transcript: the step warns (the
+        # results are untrustworthy) but still succeeds — data was collected.
+        os.environ["FAKE_CHIPSEC_UNSUPPORTED"] = "1"
+        self.addCleanup(_pop_env, "FAKE_CHIPSEC_UNSUPPORTED", None)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertIn("Platform is not supported",
+                      self.read_file("bios/chipsec.txt"))
+        self.assertIn("WARNING: ERROR: Platform is not supported", err)
+        self.assertIn("# platform unsupported: ERROR: Platform is not supported",
+                      self.read_file("logs/steps/collect-chipsec.log"))
 
     def test_chipsec_missing_binary_hard_fails(self):
         run_cli(["init"], self._root)

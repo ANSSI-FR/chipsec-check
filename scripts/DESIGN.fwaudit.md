@@ -782,9 +782,12 @@ can coexist with a directory called `fw_audit/` — same pattern as
     module, as in dump_system).  chipsec's exit code is a result
     bitfield, routinely non-zero on unsupported platforms (AMD / recent
     Intel): the step returns 0 whenever artifacts exist (127 only when
-    the binary is missing) and leaves the interpretation — warn on
-    "Platform is not supported", surface meaningful FAILs — to a later
-    analysis step.
+    the binary is missing).  The transcript is parsed for chipsec's
+    "Platform is not supported (…)" error and the step **warns** when the
+    platform is unsupported — module results on such a system are
+    untrustworthy, and the operator should know before reading them —
+    while still returning 0.  Surfacing meaningful per-module FAILs
+    remains a later analysis step's job.
 17. **dump-firmware** transposes dump_bios's SPI-flash dumps, selecting
     Intel `spi dump` vs AMD two `mem read` regions (16 MB window at
     0xFF000000, 64 MB at 0xFD00000000 — named after their window sizes)
