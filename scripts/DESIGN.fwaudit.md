@@ -27,8 +27,11 @@ record design notes as steps get added.
   images), `collect-fwts` (manual: Firmware Test Suite results), then the
   custom-keys pivot — `prepare-custom-keys-switch` and
   `finish-custom-keys-switch` (reboot points: queue the MOK erasure,
-  install systemd-boot), `check-no-shim` (verify the shim-free boot),
-  `collect-custom-keys` (archive the newly enrolled keys) — then
+  install systemd-boot), `check-secure-boot` (Secure Boot enforcing, not
+  in Setup Mode — the enrollment proof; on failure it prints the
+  enroll-and-reboot sequence and stops), `check-no-shim` (verify the
+  shim-free boot; `bootctl status` recorded against the now-verified
+  pivot), `collect-custom-keys` (archive the newly enrolled keys) — then
   `check-dbx-max-size` (dbx update
   benchmark: dbx-fill apply/verify/restore for 4–128 KiB, signed with the
   pivot-enrolled `/efi/mkosi.{key,crt}`), `restore-shim` (put the shim
@@ -354,14 +357,23 @@ aborts the step and offers a `mv` into the audit tree rather than ever
 overwrite it) and `EFI/systemd/systemd-bootx64.efi` takes its place.  The
 step then prints the next reboot: a *normal* boot (`systemctl reboot`, not
 `--firmware-setup`) and enrollment of the custom UEFI keys from
-systemd-boot's menu.  Three further steps close the loop after that
+systemd-boot's menu.  Four further steps close the loop after that
 enrollment reboot:
 
+- **check-secure-boot** verifies the firmware is actually enforcing
+  (reads the global `SecureBoot`/`SetupMode` run-time variables): the
+  enrollment at systemd-boot's menu either happened or did not.  Still in
+  Setup Mode, the step fails and prints the enroll-and-reboot sequence
+  (`systemctl reboot` → enroll at the menu → `fwaudit next`); Secure Boot
+  reported off outside Setup Mode fails with the firmware-setup
+  instructions.  It writes **no** artifact — the values land in the step
+  log — so the next check runs only against a demonstrably ready pivot.
 - **check-no-shim** fails unless `mokutil -l` is empty — only the shim
   populates the MOK store, so any listed certificate means the shim booted
   again (stale `BOOTX64.EFI`, ESP fallback, …) — and always records the
   boot manager's own account of the boot (`bootctl status` →
-  `bios/bootctl.txt`).
+  `bios/bootctl.txt`).  It runs *after* `check-secure-boot`, so that
+  record documents a fully verified pivot, not a half-armed one.
 - **collect-custom-keys** re-runs the factory key dump into
   `bios/custom_keys/`, so the factory-vs-custom comparison is a mechanical
   diff of the two directories (MOK/MOKX are now empty — no shim).
@@ -845,19 +857,35 @@ can coexist with a directory called `fw_audit/` — same pattern as
     otherwise revokes the pending erasure (`mokutil --revoke-import`) and
     re-checks the variable is gone — an armed-but-unbooted switch is
     safely disarmed from the running OS.
-22. **check-no-shim** (default chain): the post-pivot proof — `mokutil -l`
+22. **check-secure-boot** (default chain, first after the enrollment
+    reboot, before `check-no-shim`): the enrollment proof — reads the two
+    *global* run-time variables `SecureBoot` and `SetupMode` from efivarfs
+    (`$FWAUDIT_EFIVARS` overrides in tests) and requires Secure Boot
+    enforcing (SecureBoot=1) while the platform is out of Setup Mode.  In
+    Setup Mode the step **fails** and prints the operator sequence —
+    reboot normally, enroll the custom keys at systemd-boot's menu,
+    `fwaudit next` — because the enrollment at the end of
+    `finish-custom-keys-switch` either did not happen or did not stick and
+    the audit must not continue with keys that were never enrolled.
+    Secure Boot reported off outside Setup Mode fails with the firmware
+    setup instructions.  The variable values are appended to the step log;
+    the step writes **no** artifact (a pure check — the key databases
+    belong to the `collect-*` steps).
+23. **check-no-shim** (default chain, after `check-secure-boot` so bootctl
+    is recorded against a fully ready pivot): the post-pivot proof —
+    `mokutil -l`
     must be empty (only the shim populates the MOK store; any certificate
     means a shim booted again, and the step fails showing the listing),
     while `bootctl status` is recorded unconditionally as
     `bios/bootctl.txt` (the boot manager's own account of the boot; a
     missing artifact — no bootctl — fails, a nonzero exit that still
     produced it is noted).
-23. **collect-custom-keys** (default chain): re-runs the
+24. **collect-custom-keys** (default chain): re-runs the
     `collect-factory-keys` mokutil dump (shared `collect_keys`) into
     `bios/custom_keys/` after the switch, so the factory-vs-custom
     comparison is a diff of the two directories; MOK/MOKX are expected
     empty for lack of a shim.
-24. **restore-shim** (default chain, after `check-dbx-max-size`): moves
+25. **restore-shim** (default chain, after `check-dbx-max-size`): moves
     `BOOTX64.EFI.back` back over
     `BOOTX64.EFI` so the machine boots with the original shim again once
     the custom-keys work and its checks are done; fails when there is no
@@ -865,7 +893,7 @@ can coexist with a directory called `fw_audit/` — same pattern as
     restored).  The shim is put back *before* `restore-factory-keys` so a
     reboot at any point still boots (the shim + MOK chain boots under any
     key set; systemd-boot only under the custom ones).
-25. **check-dbx-max-size** (default chain, after the custom-keys pivot):
+26. **check-dbx-max-size** (default chain, after the custom-keys pivot):
     cycles dbx-fill
     `apply <N>`/`verify`/`restore` for N in (4, 8, 16, 32, 64, 128) and
     writes one line per N to `bios/dbx-fill.txt` (`<N> <success|fail
@@ -881,7 +909,7 @@ can coexist with a directory called `fw_audit/` — same pattern as
     variable EIOs on OVMF), so a `fail apply` cycle still restores
     cleanly.  Adapted from dbx-fill's
     `apply | verify | restore` in the same checkout.
-26. **collect-factory-keys / restore-factory-keys** (default chain): the
+27. **collect-factory-keys / restore-factory-keys** (default chain): the
     mokutil listings (`*.txt`) are for humans; the restore needs the raw
     payloads.  `collect-factory-keys` (one step) dumps both into
     `bios/factory_keys/` — the mokutil listings via the shared

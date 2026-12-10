@@ -15,9 +15,10 @@ artifact (tool missing) fails the step; a nonzero exit that still produced
 the record is noted, not fatal.
 
 Like the pivot steps it verifies, this step is part of the **default
-audit** chain (after ``finish-custom-keys-switch`` and its enrollment
-reboot): it is only meaningful after the switch, and it fails on any
-shim-booted machine.
+audit** chain: it runs after ``finish-custom-keys-switch``, its enrollment
+reboot, and ``check-secure-boot`` — so by the time bootctl status is
+recorded the pivot is fully ready (Secure Boot enforcing, keys enrolled)
+— and it fails on any shim-booted machine.
 
 ``collect-custom-keys`` (its sibling) archives the newly enrolled key
 databases under ``bios/custom_keys/`` for the factory-vs-custom diff.

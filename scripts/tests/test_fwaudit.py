@@ -505,7 +505,36 @@ class FwauditTestCase(unittest.TestCase):
                            "SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c")
         with open(var, "wb") as fh:
             fh.write(b"\x07\x00\x00\x00" + (b"\x01" if on else b"\x00"))
-        self.addCleanup(os.unlink, var)
+        self.addCleanup(_rm, var)
+
+    def set_secure_boot_enrolled(self):
+        """Post-enrollment fake efivars: SecureBoot=1, SetupMode=0.
+
+        What the machine reports once the custom keys are enrolled from
+        systemd-boot's menu: Secure Boot enforcing, platform out of Setup
+        Mode.  check-secure-boot must see this when the pivot is complete.
+        """
+        for name, payload in {
+            "SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c": b"\x01",
+            "SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c": b"\x00",
+        }.items():
+            var = os.path.join(self._efivars, name)
+            with open(var, "wb") as fh:
+                fh.write(b"\x07\x00\x00\x00" + payload)
+            self.addCleanup(_rm, var)
+
+    def maybe_enroll_after_pivot(self):
+        """Between finish-custom-keys-switch and check-secure-boot, flip the
+        fake efivars to the post-enrollment state, like the operator does at
+        the systemd-boot menu during the state machine's simulated reboot."""
+        if getattr(self, "_enrolled_after_pivot", False):
+            return
+        done = os.path.join(self.host_dir(), "state", "done")
+        if (os.path.exists(os.path.join(done, "finish-custom-keys-switch"))
+                and not os.path.exists(
+                    os.path.join(done, "check-secure-boot"))):
+            self.set_secure_boot_enrolled()
+            self._enrolled_after_pivot = True
 
     def esp(self, *rel):
         return os.path.join(self._esp, *rel)
@@ -554,6 +583,7 @@ class FwauditTestCase(unittest.TestCase):
         for _ in range(12):
             if "audit complete" in err:
                 break
+            self.maybe_enroll_after_pivot()
             rc, out, err = run_cli(["next"], self._root)
             self.assertEqual(rc, 0, err)
         return rc, out, err
@@ -1128,7 +1158,8 @@ class CliEndToEndTest(FwauditTestCase):
                       "collect-hp-attributes, collect-efivars, collect-tpm, "
                       "recompute-pcr, collect-chipsec, dump-firmware, "
                       "analyze-firmware, prepare-custom-keys-switch, "
-                      "finish-custom-keys-switch, check-no-shim, "
+                      "finish-custom-keys-switch, check-secure-boot, "
+                      "check-no-shim, "
                       "collect-custom-keys, check-dbx-max-size, "
                       "restore-shim, restore-factory-keys, "
                       "collect-system-logs-after", err)
@@ -1329,6 +1360,59 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(rc, 1)
         self.assertIn("BOOTX64.EFI", err)
 
+    # -- check-secure-boot (post-pivot, pre-check-no-shim) -------------------
+
+    def test_check_secure_boot_enabled(self):
+        self.set_secure_boot_enrolled()     # SecureBoot=1, SetupMode=0
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "check-secure-boot", "--force"],
+                               self._root)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("Secure Boot is enabled", err)
+        # a pure check: the values land in the step log, no audit artifact
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "bios", "secure-boot.txt")))
+        log = self.read_file("logs/steps/check-secure-boot.log")
+        self.assertIn("SecureBoot=b'\\x01' SetupMode=b'\\x00'", log)
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "check-secure-boot")))
+
+    def test_check_secure_boot_fails_in_setup_mode(self):
+        # keys not yet enrolled (firmware still in Setup Mode): fail with the
+        # enrollment instructions, nothing recorded as done
+        self.set_setup_mode()               # SetupMode=1, no SecureBoot set
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "check-secure-boot", "--force"],
+                               self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("still in Setup Mode", err)
+        for needle in ("systemd-boot", "enroll", "fwaudit next"):
+            self.assertIn(needle, err)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "check-secure-boot")))
+        # the variable state is still visible in the step log
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "bios", "secure-boot.txt")))
+        self.assertIn("SetupMode=b'\\x01'",
+                      self.read_file("logs/steps/check-secure-boot.log"))
+
+    def test_check_secure_boot_fails_when_disabled(self):
+        # out of Setup Mode but Secure Boot off in the firmware
+        self.set_secure_boot_enrolled()
+        var = os.path.join(self._efivars,
+                           "SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+        with open(var, "wb") as fh:
+            fh.write(b"\x07\x00\x00\x00\x00")   # SecureBoot=0
+        self.addCleanup(_rm, var)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "check-secure-boot", "--force"],
+                               self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("reported disabled", err)
+        self.assertIn("enable Secure Boot", err)
+
+    # -- check-no-shim (after check-secure-boot: bootctl on a ready pivot) ---
+
     def test_check_no_shim_happy(self):
         run_cli(["init"], self._root)
         rc, out, err = run_cli(["run", "check-no-shim", "--force"], self._root)
@@ -1452,6 +1536,7 @@ class CliEndToEndTest(FwauditTestCase):
         # 'fwaudit skip' is the dynamic counterpart of manual: skip the two
         # reboot steps and restore-shim, and the whole audit completes in a
         # single run — no pivot reboots, no failures.
+        self.set_secure_boot_enrolled()     # machine still boots Secure Boot
         run_cli(["init"], self._root)
         for step in ("prepare-custom-keys-switch", "finish-custom-keys-switch",
                      "restore-shim"):
@@ -1761,6 +1846,7 @@ class StateMachineTest(FwauditTestCase):
         # collect-system-logs-after) until the first test-only step is pending
         st = self.state()
         while st.current() != "test-a":
+            self.maybe_enroll_after_pivot()     # simulate the enrollment reboot
             rc, out, err = run_cli(["next"], self._root)
             self.assertEqual(rc, 0, err)
             st = self.state()

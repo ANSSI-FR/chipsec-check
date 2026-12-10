@@ -75,8 +75,12 @@ Suite batch tests into `bios/fwts.txt.log`), then the custom-keys pivot —
 the shim's MOK erasure in MokManager — password `root` — and boot back
 without enrolling), `finish-custom-keys-switch` (**reboot**: verify Setup
 Mode + cleared MOK, install systemd-boot, reboot normally and enroll the
-custom keys from its menu), `check-no-shim` (MOK list empty + `bootctl
-status` recorded), `collect-custom-keys` (the enrolled key databases),
+custom keys from its menu), `check-secure-boot` (`SecureBoot`/`SetupMode`
+re-read: Secure Boot must be enforcing — still in Setup Mode, it fails
+with the enroll sequence and stops), `check-no-shim` (MOK list empty +
+`bootctl status` recorded — after Secure Boot is confirmed, so the
+boot-manager record captures a fully ready pivot), `collect-custom-keys`
+(the enrolled key databases),
 `check-dbx-max-size` (dbx update benchmark: `dbx-fill apply/verify/restore`
 for 4–128 KiB, signed with the pivot-enrolled `/efi/mkosi.key`/`.crt`),
 `restore-shim` (put the original shim back from `BOOTX64.EFI.back`), then
@@ -154,7 +158,8 @@ collected *dumps* still come from dmidecode. With:
     spibios_64MB_v<ver>.bin               #    top-of-4GB and 40-bit MMIO hole)
     fwhunt/<image>.txt                    # analyze-firmware: FwHunt scan per image
     fwts.txt.log                          # collect-fwts (manual): Firmware Test Suite results
-    mok-short.txt                         # finish-custom-keys-switch: cleared-MOK listing    bootctl.txt                           # check-no-shim: boot-manager status (bootctl)
+    mok-short.txt                         # finish-custom-keys-switch: cleared-MOK listing
+    bootctl.txt                           # check-no-shim: boot-manager status (bootctl)
     custom_keys/                          # collect-custom-keys: keys after the switch
       pk.txt … summary.txt                #   (same layout as factory_keys/)
     dbx-fill.txt                          # check-dbx-max-size: per-size dbx apply/
