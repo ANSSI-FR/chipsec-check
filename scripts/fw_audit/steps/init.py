@@ -35,7 +35,12 @@ def init(state: State) -> int:
                 "(%r vs %r); refusing to re-initialize in the same directory"
                 % (prev, dmi.to_dict())
             )
+        # start the audit over: forget done/current/skip so every step is
+        # pending again (logs and collected data are kept)
+        state.reset_progress()
         state.append_log("init", "# re-initializing (--force)\n")
+        state.note("[fwaudit] init: audit restarted (done/, current and skip "
+                   "reset; logs kept)")
     else:
         state.append_log("init",
                          "# %s / %s, bios %s\n"

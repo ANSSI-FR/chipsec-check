@@ -105,6 +105,10 @@ share the same `srv/` namespace without collision.
 - `state/done/<step>` — completion markers (timestamps).  `current` is the
   operator-facing pointer; `done/` makes `status` accurate and gives rerun
   guards.
+- `state/skip` — steps the operator bypassed (`fwaudit skip`), one name per
+  line.  `init --force` clears `current`, `done/` and `skip` so the chain
+  restarts from scratch, while `logs/` and the collected data files under
+  `hardware/`/`bios/` are kept.
 - `logs/steps/<step>.log` — append-only per-step output.  Each run appends a
   `=== <timestamp> run|exit N ===` header/footer around the step's logged
   output.
@@ -607,8 +611,11 @@ fwaudit --root DIR init|status|next|run [STEP] [--force]
 - `--root` accepted before or after the subcommand (`default=SUPPRESS` on the
   subcommands to avoid the argparse parent-default shadowing bug).
 - `init` — run the `init` step (scaffolding); refuses if the audit is already
-  initialized on this machine unless `--force`.
-- `status` — one line per step with a done/pending marker, host, root.
+  initialized on this machine unless `--force`.  `--force` **restarts** the
+  audit: `done/`, `current` and `skip` are cleared (every step pending again)
+  while `logs/`, the collected data files, and `manifest.json` (refreshed,
+  `created` kept) survive — progress bookkeeping is reset, evidence is not.
+- `status` — done/current/remaining/manual/skipped step lists, host, root.
 - `next` — run the single pending step; reports "audit complete" when done.
 - `run` — with `STEP`, run that step (strict/force rules from §4); without
   `STEP`, repeatedly run pending steps until completion, a reboot point, or

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -211,6 +212,24 @@ class State:
             raise AuditError("cannot record progress before initialization")
         self.done_dir.mkdir(parents=True, exist_ok=True)
         (self.done_dir / name).write_text("exit 0\n" + _timestamp() + "\n")
+
+    def reset_progress(self) -> None:
+        """Restart an audit from scratch: clear ``done/``, ``current`` and
+        ``skip`` so every step is pending again.
+
+        Keeps ``manifest.json`` (it is refreshed by the init step), the
+        machine tree, and all of ``logs/`` and the collected data files —
+        only the run bookkeeping (progress) is reset.  Used by
+        ``init`` re-runs (``--force``).
+        """
+        if self.host_dir is None:
+            raise AuditError("cannot reset progress before initialization")
+        shutil.rmtree(self.done_dir, ignore_errors=True)
+        for path in (self.current_path, self.skip_path):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
 
     # -- skip list -----------------------------------------------------------
 

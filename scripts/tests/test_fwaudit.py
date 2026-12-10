@@ -1037,6 +1037,37 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertIn("# re-initializing (--force)",
                       self.read_file("logs/steps/init.log"))
 
+    def test_reinit_force_resets_progress_but_keeps_logs(self):
+        run_cli(["init"], self._root)
+        # advance the audit: one step done, one step skipped; collected files
+        # and step logs exist before the re-init
+        rc, out, err = run_cli(["run", "collect-system-logs-before"],
+                               self._root)
+        self.assertEqual(rc, 0, err)
+        run_cli(["skip", "collect-fwupd"], self._root)
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "collect-system-logs-before")))
+        self.assertEqual(self.read_file("state/current").strip(),
+                         "collect-dmi")
+        self.assertIn("collect-fwupd", self.read_file("state/skip"))
+
+        rc, out, err = run_cli(["init", "--force"], self._root)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("audit restarted", err)
+        # progress is back to a fresh audit: only init done, nothing skipped,
+        # current points at the first non-init step again
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "init")))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "collect-system-logs-before")))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "state", "skip")))
+        self.assertEqual(self.read_file("state/current").strip(),
+                         "collect-system-logs-before")
+        # logs and collected files survive the reset
+        self.assertIn("run collect-system-logs-before ===",
+                      self.read_file("logs/steps/collect-system-logs-before.log"))
+
     def test_run_unknown_step(self):
         run_cli(["init"], self._root)
         rc, out, err = run_cli(["run", "nope"], self._root)
