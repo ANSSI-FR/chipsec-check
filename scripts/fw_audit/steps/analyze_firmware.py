@@ -19,7 +19,10 @@ the report.  The step fails only when the rules directory is missing
 
 ``$FWAUDIT_FWHUNT_RULES`` overrides the default rule directory
 (``/usr/local/lib/fwhunt/rules`` — where the audit image installs the
-``third-party/fwhunt`` rules).
+``third-party/fwhunt`` rules).  Before scanning, the exact rules directory
+is snapshotted into ``logs/versions/fwhunt_rules.txt`` — one sha256 per
+file plus a tree hash of the whole listing — so a later rules upgrade that
+changes scan results is detectable (``snapshot_dir`` in ``fw_audit/versions``).
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ from typing import List
 
 from ..registry import register
 from ..state import AuditError, State
-from ..versions import log_version
+from ..versions import log_version, snapshot_dir
 
 STEP = "analyze-firmware"
 
@@ -43,6 +46,10 @@ FWAUDIT_FWHUNT_RULES = "FWAUDIT_FWHUNT_RULES"
 #: ``fwhunt_scan_analyzer.py`` is a click CLI and has no ``--version``; the
 #: ``--help`` listing documents the command set and the tool's provenance.
 VERSION_PARAM = "--help"
+
+#: The snapshot name under ``logs/versions/`` recording the exact rules
+#: directory contents hashed at scan time.
+RULES_SNAPSHOT = "fwhunt_rules"
 
 
 @register(description="FwHunt-scan the firmware dumps (bios/fwhunt/)")
@@ -68,6 +75,14 @@ def analyze_firmware(state: State) -> int:
         state.note("[fwaudit] %s: no firmware dumps to analyze; "
                    "run dump-firmware first" % STEP)
         return 1
+
+    # provenance of the exact rules used: the scanner runs against *this*
+    # directory, so snapshot it (hashing every file) before the scans
+    if snapshot_dir(state, RULES_SNAPSHOT, rules) == 127:
+        raise AuditError("cannot snapshot FwHunt rules directory %s" % rules)
+    state.note("[fwaudit] %s: FwHunt rules: %s (snapshot %s)"
+               % (STEP, rules, state.logs_dir / "versions"
+                  / (RULES_SNAPSHOT + ".txt")))
 
     out_dir = state.bios_dir / "fwhunt"
     rc = 0

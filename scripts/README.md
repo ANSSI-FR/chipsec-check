@@ -154,8 +154,7 @@ collected *dumps* still come from dmidecode. With:
     spibios_64MB_v<ver>.bin               #    top-of-4GB and 40-bit MMIO hole)
     fwhunt/<image>.txt                    # analyze-firmware: FwHunt scan per image
     fwts.txt.log                          # collect-fwts (manual): Firmware Test Suite results
-    mok-short.txt                         # finish-custom-keys-switch: cleared-MOK listing
-    bootctl.txt                           # check-no-shim: boot-manager status (bootctl)
+    mok-short.txt                         # finish-custom-keys-switch: cleared-MOK listing    bootctl.txt                           # check-no-shim: boot-manager status (bootctl)
     custom_keys/                          # collect-custom-keys: keys after the switch
       pk.txt … summary.txt                #   (same layout as factory_keys/)
     dbx-fill.txt                          # check-dbx-max-size: per-size dbx apply/
@@ -167,6 +166,8 @@ collected *dumps* still come from dmidecode. With:
     dmesg-after.txt,  journal-after.txt    # audit end   (collect-system-logs-after)
     journal-audit.txt, journal-boots.txt   # every boot of the audit in one place
     versions/<tool>.txt    # version of each collection tool that produced the dumps
+    fwhunt_rules.txt       # analyze-firmware: sha256 of every FwHunt rule file
+                          #   + tree-sha256 (rules-dir provenance snapshot)
   state/
     manifest.json           # machine identity snapshot (dmi + cpu family), written at init
     current                 # next step to run ("done" when finished)
@@ -189,7 +190,11 @@ counterpart to `manual`: the chain bypasses it until it is run explicitly
 (`fwaudit run <step>` lifts the skip).  Without an argument it skips the
 pending step.
 Every collection step also snapshots the version of each tool it runs into
-`logs/versions/<tool>.txt`, so each dump's provenance is on hand.
+`logs/versions/<tool>.txt`, so each dump's provenance is on hand.  Data that
+isn't a tool version but shapes the output is snapshotted the same way —
+`analyze-firmware` records the exact FwHunt rules directory (one sha256 per
+file + a `tree-sha256`) as `logs/versions/fwhunt_rules.txt` before scanning, so
+a later rules upgrade that changes a scan is detectable.
 The terminal is deliberately quiet: one status line per step on stderr, all of
 it mirrored (timestamped) to `logs/fwaudit.log`.
 

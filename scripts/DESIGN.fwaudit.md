@@ -744,6 +744,11 @@ can coexist with a directory called `fw_audit/` — same pattern as
     journalctl in the `-before` phase only.  Note: `--version` is not
     universal — `lshw` only answers single-dash `-version`, and `--version`
     prints its full help text and exits 1 (verified against the man page).
+    Inputs that shape the output but are not a tool version — the FwHunt
+    rules directory — are snapshotted the same way by
+    `fw_audit/versions.py::snapshot_dir` (per-file sha256 + `tree-sha256`
+    over the sorted listing) so a change of rules between audits is
+    detectable.
 13. **Secure-boot keys**: `collect-factory-keys` uses `mokutil -l --<key>`
     per database (pk/kek/db/dbx/mok/mokx) plus `mokutil -l -a --short` into
     `bios/factory_keys/` instead of dump_system's `efi-readvar` loop (absent
@@ -797,11 +802,14 @@ can coexist with a directory called `fw_audit/` — same pattern as
     `mem read`s) are skipped.  `scan-firmware` exit codes are result data
     (1 = "no modules found"), as with chipsec_main.  Rules dir
     `/usr/local/lib/fwhunt/rules` is env-overridable and checked against
-    dump_bios's hidden assumptions.  *Suggested, not implemented*: record
-    sha256 of each `spibios_*.bin` (the future post-custom-keys dump then
-    reports whether the firmware blob changed), and snapshot the FwHunt
-    rules dir (hash/list) alongside `logs/versions/` so scan provenance
-    is complete.
+    dump_bios's hidden assumptions.  The exact rules directory is
+    **snapshotted before scanning** — `fw_audit/versions.snapshot_dir`
+    hashes every file into `logs/versions/fwhunt_rules.txt`, with a
+    `tree-sha256` over the sorted listing, so a later rules upgrade that
+    changes scan results is detectable by diffing that one snapshot.
+    *Suggested, not implemented*: record sha256 of each `spibios_*.bin`
+    (the future post-custom-keys dump then reports whether the firmware
+    blob changed).
 18b. **collect-fwts** (manual, opt-in, pre-pivot): the Firmware Test Suite
     restored from dump_system's `FAST_MODE`-gated run —
     `fwts --batch --utils -f -r bios/fwts.txt` — a slow sweep of 150+

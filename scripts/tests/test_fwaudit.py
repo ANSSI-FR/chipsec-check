@@ -950,6 +950,33 @@ class CliEndToEndTest(FwauditTestCase):
             self.host_dir(), "bios", "fwhunt",
             "spibios_chipsec_vR1CET85W(1.54).bin.txt")))
 
+    def test_analyze_firmware_snapshots_rules_provenance(self):
+        # a rules file so the snapshot is non-empty; the tree hash must be
+        # stable across runs so a later rules upgrade is detectable
+        rule = os.path.join(self._fwhunt_rules, "microsoft.json")
+        with open(rule, "w") as fh:
+            fh.write("{\"rule\": true}\n")
+        self.addCleanup(os.unlink, rule)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        first = self.read_file("logs/versions/fwhunt_rules.txt")
+        self.assertIn("tree-sha256", first)
+        tree = first.splitlines()[0].split()[3]      # after "tree-sha256"
+        self.assertEqual(len(tree), 64)
+        self.assertIn("microsoft.json", first)
+        self.assertIn(self._fwhunt_rules, first)
+        # deterministic: a second run snapshots the same tree hash
+        rc, out, err = run_cli(["run", "analyze-firmware", "--force"],
+                               self._root)
+        self.assertEqual(rc, 0, err)
+        second = self.read_file("logs/versions/fwhunt_rules.txt")
+        self.assertEqual(second.splitlines()[0], first.splitlines()[0])
+        # the file hash in the listing matches a fresh sha256 of the rule
+        import hashlib
+        digest = hashlib.sha256(open(rule, "rb").read()).hexdigest()
+        self.assertIn("%s  microsoft.json" % digest, first)
+
     def test_analyze_firmware_without_dumps_fails(self):
         run_cli(["init"], self._root)
         rc, out, err = run_cli(["run", "analyze-firmware", "--force"],
