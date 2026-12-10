@@ -129,8 +129,9 @@ def restore_factory_keys(state: State) -> int:
                                % (STEP, name))
                     continue
                 if signed:
-                    blob = signing.sign_esl(target, key, crt,
-                                            state.state_dir, var=name)
+                    blob = signing.sign_esl(
+                        target, key, crt, state.state_dir, var=name,
+                        log=lambda text: state.append_log(STEP, text))
                 else:
                     blob = target                 # Setup Mode: raw write
                 efivarfs.write_var(var_path(name, guid), blob, append=False)

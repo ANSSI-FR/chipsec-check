@@ -233,9 +233,12 @@ FAKE_SIGN_EFI_SIG_LIST = """#!/bin/sh
 # otherwise).  Copies the ESL input to the auth output and records the
 # signed variable name ($5) — argv: -k KEY -c CRT VAR IN OUT — one per
 # line in $FAKE_SIGN_VARSFILE, so tests can assert the restore ran and did
-# so bottom-up.
+# so bottom-up.  Echoes envelope chatter like the real efitools tool, so
+# tests can assert the step captures it into its log rather than the
+# terminal.
 [ -n "$KEY" ] && [ -n "$CRT" ] || exit 9
 cp "$6" "$7"
+echo "sign-efi-sig-list: signing $5 (fake envelope)"
 echo "$5" >> "${FAKE_SIGN_VARSFILE:-/tmp/fwaudit-sign-vars}"
 exit "${FAKE_SIGN_RC:-0}"
 """
@@ -1466,6 +1469,18 @@ class FactoryKeysTest(FwauditTestCase):
         with open(sign_vars) as fh:
             self.assertEqual(fh.read().splitlines(),
                              ["dbx", "db", "KEK", "PK"])
+
+    def test_restore_signer_chatter_goes_to_step_log_not_terminal(self):
+        # sign-efi-sig-list prints the signed envelope to stdout; the step
+        # must capture it into logs/steps/restore-factory-keys.log instead
+        # of polluting the terminal with it.
+        self.set_factory()
+        rc, _, err = self.restore()
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("fake envelope", err)
+        log = self.read_file("logs/steps/restore-factory-keys.log")
+        for _, name, _ in self.KEYS:
+            self.assertIn("signing %s (fake envelope)" % name, log)
 
     def test_restore_noop_when_unchanged(self):
         for stem, name, guid in self.KEYS:
