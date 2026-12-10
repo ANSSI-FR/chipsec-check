@@ -1003,6 +1003,30 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertIn("done:    init", err)
         self.assertIn("current: collect-system-logs-before", err)
 
+    def test_status_lists_remaining_manual_and_skipped(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["status"], self._root)
+        self.assertEqual(rc, 0)
+        # the chain steps still ahead, after the current one; neither the
+        # done step nor the manual rollback show up here
+        self.assertIn("remaining: collect-dmi, collect-hardware, "
+                      "collect-fwupd, collect-factory-keys, "
+                      "collect-hp-attributes, collect-efivars, collect-tpm, "
+                      "recompute-pcr, collect-chipsec, dump-firmware, "
+                      "analyze-firmware, prepare-custom-keys-switch, "
+                      "finish-custom-keys-switch, check-no-shim, "
+                      "collect-custom-keys, check-dbx-max-size, "
+                      "restore-shim, restore-factory-keys, "
+                      "collect-system-logs-after", err)
+        self.assertIn("manual:  rollback-custom-keys-switch", err)
+        # skipping a step moves it out of 'remaining' into 'skipped'
+        rc, out, err = run_cli(["skip", "collect-efivars"], self._root)
+        self.assertEqual(rc, 0, err)
+        rc, out, err = run_cli(["status"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertNotIn(", collect-efivars,", err)
+        self.assertIn("skipped: collect-efivars", err)
+
     def test_reinit_refused_then_forced(self):
         run_cli(["init"], self._root)
         rc, out, err = run_cli(["init"], self._root)

@@ -63,6 +63,11 @@ def cmd_status(args, state: State) -> int:
                    % (pending, _description(pending)))
     else:
         state.note("current: done")
+    remaining = [s.name for s in ordered_steps()
+                 if not s.manual and not state.is_skipped(s.name)
+                 and not state.is_done(s.name) and s.name != pending]
+    if remaining:
+        state.note("remaining: %s" % ", ".join(remaining))
     manual = [s.name for s in ordered_steps()
               if s.manual and not state.is_done(s.name)]
     if manual:
