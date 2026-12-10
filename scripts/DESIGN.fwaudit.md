@@ -24,7 +24,8 @@ record design notes as steps get added.
   event-log-replayed PCRs against the live TPM), `collect-chipsec`
   (CHIPSEC platform security tests), `dump-firmware` (raw SPI flash
   image, Intel vs AMD path), `analyze-firmware` (FwHunt scans of the
-  images), then the custom-keys pivot — `prepare-custom-keys-switch` and
+  images), `collect-fwts` (manual: Firmware Test Suite results), then the
+  custom-keys pivot — `prepare-custom-keys-switch` and
   `finish-custom-keys-switch` (reboot points: queue the MOK erasure,
   install systemd-boot), `check-no-shim` (verify the shim-free boot),
   `collect-custom-keys` (archive the newly enrolled keys) — then
@@ -37,10 +38,11 @@ record design notes as steps get added.
   write `dbx`/`db`/`KEK`/`PK` bottom-up back to the `collect-factory-keys`
   payloads, returning the machine to its pre-audit keys), and
   `collect-system-logs-after`
-  (system state at audit end, incl. every boot of the audit).  The single
-  **manual** opt-in step is `rollback-custom-keys-switch` — the undo,
+  (system state at audit end, incl. every boot of the audit).  The
+  **manual** opt-in steps are `rollback-custom-keys-switch` — the undo,
   runnable only between prepare and its reboot (see "The custom-keys
-  switch").
+  switch") — and `collect-fwts`, the slow Firmware Test Suite run just
+  before the pivot, under the factory keys (as in dump_system).
 - CLI: `fwaudit init | status | next | run [STEP] | skip [STEP]`.
 - Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
   defaulting to `/srv`.
@@ -60,7 +62,8 @@ record design notes as steps get added.
   the `tpm_recompute.txt` PCR diff, the CHIPSEC results
   (`chipsec.txt`/`.json`), the raw firmware images (`spibios_*.bin`,
   `dump-firmware`) and their FwHunt analysis under `fwhunt/`
-  (`analyze-firmware`), and `logs/` the
+  (`analyze-firmware`), the collected fwts results
+  (`bios/fwts.txt.log`, optional manual `collect-fwts`), and `logs/` the
   `dmesg-before/after.txt` + `journal-before/after.txt` snapshots, the
   `journal-audit.txt` window, and per-tool version snapshots under
   `logs/versions/`.
@@ -173,7 +176,8 @@ register`; `fw_audit.steps` carries no re-exports).  The runner provides:
 - **Advance**: on success, mark `done/<step>` and set `state/current` to the
   next not-done step (or `done`).  On failure, leave the step pending and
   point `state/current` at it so `next` retries the same step.
-- **Manual steps**: `manual=True` steps (the custom-keys switch) are never
+- **Manual steps**: `manual=True` steps (the custom-keys switch rollback,
+  and the slow pre-pivot `collect-fwts`) are never
   part of the default chain — `pending_step`/`_advance` skip them, so a
   plain `fwaudit run` completes without ever touching them.  The operator
   runs them explicitly (`fwaudit run <step>`, no `--force` needed);
@@ -313,8 +317,10 @@ Pivoting the machine from the shim's MOK-based Secure Boot keys to custom
 UEFI keys is part of the **default audit**: the two reboot-point steps
 (`reboot_after=True`) interrupt a plain `fwaudit run`, nothing collects
 data, and both mutate the boot configuration.  The undo —
-`rollback-custom-keys-switch` — is the sole manual step (`manual=True`):
-only meaningful between prepare and its reboot.
+`rollback-custom-keys-switch` — is a manual step (`manual=True`): it is
+only meaningful between prepare and its reboot.  (`collect-fwts`, the
+slow Firmware Test Suite, is the other manual step; it runs before the
+pivot, under the factory keys.)
 
 `prepare-custom-keys-switch` queues the shim's MOK erasure
 (`mokutil --reset --root-pw` — the password MokManager asks for is root's,
@@ -796,6 +802,16 @@ can coexist with a directory called `fw_audit/` — same pattern as
     reports whether the firmware blob changed), and snapshot the FwHunt
     rules dir (hash/list) alongside `logs/versions/` so scan provenance
     is complete.
+18b. **collect-fwts** (manual, opt-in, pre-pivot): the Firmware Test Suite
+    restored from dump_system's `FAST_MODE`-gated run —
+    `fwts --batch --utils -f -r bios/fwts.txt` — a slow sweep of 150+
+    batch tests.  fwts appends `.log` to the `-r` target (the backup shows
+    `bios/fwts.txt.log`), and its exit code is result data: non-zero means
+    a test failed or warned, which is a *finding* in the results file, so
+    the step succeeds as long as the artifact exists (0, or 127 when the
+    binary is missing).  It sits just before the pivot so it runs while
+    the machine still boots under the factory keys, like the rest of the
+    pre-pivot fingerprint.
 19. **prepare-custom-keys-switch** (default chain, reboot): queues the
     shim's MOK erasure (`mokutil --reset --root-pw`; root's password is the
     one MokManager asks, so nothing is interactive) and prints the reboot

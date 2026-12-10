@@ -288,6 +288,25 @@ echo "Scanner result FAKE-RULE (variant: v1) No threat detected ($last)"
 exit "${FAKE_FWHUNT_RC:-0}"
 """
 
+FAKE_FWTS = """#!/bin/sh
+# fake fwts for collect-fwts: --version probe; a run creates the results
+# file at the -r path *with .log appended* (as real fwts does) and exits
+# with $FAKE_FWTS_RC (the real tool exits non-zero on test failures, which
+# is result data, not a step failure).
+if [ "$1" = "--version" ]; then
+  echo "fake fwts V26.07.00"
+  exit 0
+fi
+prev=""
+for a in "$@"; do
+  [ "$prev" = "-r" ] && out="$a"
+  prev="$a"
+done
+mkdir -p "$(dirname "$out")"
+printf 'FAKE FWTS RESULTS (exit %s)\\n' "${FAKE_FWTS_RC:-0}" > "$out.log"
+exit "${FAKE_FWTS_RC:-0}"
+"""
+
 
 def run_cli(argv, root):
     """Run the CLI against ``root``; returns (rc, stdout, stderr)."""
@@ -440,7 +459,8 @@ class FwauditTestCase(unittest.TestCase):
                            ("sign-efi-sig-list", FAKE_SIGN_EFI_SIG_LIST),
                            ("chipsec_main", FAKE_CHIPSEC_MAIN),
                            ("chipsec_util", FAKE_CHIPSEC_UTIL),
-                           ("fwhunt_scan_analyzer.py", FAKE_FWHUNT)): 
+                           ("fwhunt_scan_analyzer.py", FAKE_FWHUNT),
+                           ("fwts", FAKE_FWTS)): 
             fake = os.path.join(cls._bindir, name)
             with open(fake, "w") as fh:
                 fh.write(code)
@@ -937,6 +957,56 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(rc, 1)                    # nothing to scan
         self.assertIn("no firmware dumps", err)
 
+    # -- collect-fwts (manual, pre-pivot) -------------------------------------
+
+    def test_collect_fwts_is_manual_and_skipped_by_default_chain(self):
+        # fwts is slow (FAST_MODE-gated in dump_system): opt-in only
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "bios", "fwts.txt.log")))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "collect-fwts")))
+        rc, out, err = run_cli(["status"], self._root)
+        self.assertIn("manual:  collect-fwts", err)
+
+    def test_collect_fwts_explicit_run(self):
+        # 'fwaudit run collect-fwts' needs no --force (manual opt-in)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "collect-fwts"], self._root)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "bios", "fwts.txt.log")))
+        # version snapshot + the run recorded in the step log
+        rc, out, err = run_cli(["status"], self._root)
+        self.assertNotIn("manual:  collect-fwts", err)   # done now
+        self.assertIn("fake fwts V26", self.read_file(
+            "logs/versions/fwts.txt"))
+        log = self.read_file("logs/steps/collect-fwts.log")
+        self.assertIn("$ fwts --batch --utils -f -r", log)
+
+    def test_collect_fwts_nonzero_exit_is_data_not_failure(self):
+        # fwts exits non-zero when a test failed or warned: a finding, so the
+        # audit must not stop; the results file carries the failures.
+        os.environ["FAKE_FWTS_RC"] = "1"
+        self.addCleanup(_pop_env, "FAKE_FWTS_RC", None)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "collect-fwts"], self._root)
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "bios", "fwts.txt.log")))
+        self.assertIn("fwts exit 1", self.read_file(
+            "logs/steps/collect-fwts.log"))
+
+    def test_collect_fwts_missing_binary_hard_fails(self):
+        run_cli(["init"], self._root)
+        os.environ["PATH"] = self._hpsetup_dir     # no fwts anywhere
+        self.addCleanup(os.environ.__setitem__, "PATH",
+                        self._bindir + os.pathsep + self._old_path)
+        rc, out, err = run_cli(["run", "collect-fwts"], self._root)
+        self.assertEqual(rc, 127)                  # mkosi packaging bug
+
     def test_collect_tpm_without_eventlog_fails(self):
         run_cli(["init"], self._root)
         os.environ["FWAUDIT_TPM_EVENTLOG"] = "/nonexistent/tpm/eventlog"
@@ -1018,7 +1088,7 @@ class CliEndToEndTest(FwauditTestCase):
                       "collect-custom-keys, check-dbx-max-size, "
                       "restore-shim, restore-factory-keys, "
                       "collect-system-logs-after", err)
-        self.assertIn("manual:  rollback-custom-keys-switch", err)
+        self.assertIn("manual:  collect-fwts, rollback-custom-keys-switch", err)
         # skipping a step moves it out of 'remaining' into 'skipped'
         rc, out, err = run_cli(["skip", "collect-efivars"], self._root)
         self.assertEqual(rc, 0, err)

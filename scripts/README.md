@@ -69,7 +69,8 @@ writable form `restore-factory-keys` needs),
 event-log-replayed PCRs against the live TPM), `collect-chipsec`
 (CHIPSEC platform security tests), `dump-firmware` (raw SPI flash image;
 Intel `spi dump`, AMD 16/64 MB physical-memory reads), `analyze-firmware`
-(FwHunt scans of those images), then the custom-keys pivot —
+(FwHunt scans of those images), `collect-fwts` (manual: the Firmware Test
+Suite batch tests into `bios/fwts.txt.log`), then the custom-keys pivot —
 `prepare-custom-keys-switch` (**reboot**: into the firmware setup, accept
 the shim's MOK erasure in MokManager — password `root` — and boot back
 without enrolling), `finish-custom-keys-switch` (**reboot**: verify Setup
@@ -86,7 +87,7 @@ reboot mid-restore still boots and the keys can be reset from the firmware
 setup), then `collect-system-logs-after` (system
 state at audit end, incl. every boot of the audit).
 
-The single opt-in step is **manual** — never run by `fwaudit run`, only
+The opt-in steps are **manual** — never run by `fwaudit run`, only
 invoked explicitly:
 
 ```
@@ -94,6 +95,9 @@ fwaudit run rollback-custom-keys-switch  # between prepare and its reboot:
                                           # cancel the pending MOK erasure
                                           # (mokutil --revoke-import) from the
                                           # running OS; no-op when not armed
+fwaudit run collect-fwts                 # before the pivot: Firmware Test Suite
+                                          # (slow; bios/fwts.txt.log) under the
+                                          # factory keys, as dump_system did
 ```
 
 Full design notes: see `DESIGN.fwaudit.md`.
@@ -149,6 +153,7 @@ collected *dumps* still come from dmidecode. With:
     spibios_16MB_v<ver>.bin,              #   (AMD: physical-memory SPI windows,
     spibios_64MB_v<ver>.bin               #    top-of-4GB and 40-bit MMIO hole)
     fwhunt/<image>.txt                    # analyze-firmware: FwHunt scan per image
+    fwts.txt.log                          # collect-fwts (manual): Firmware Test Suite results
     mok-short.txt                         # finish-custom-keys-switch: cleared-MOK listing
     bootctl.txt                           # check-no-shim: boot-manager status (bootctl)
     custom_keys/                          # collect-custom-keys: keys after the switch
