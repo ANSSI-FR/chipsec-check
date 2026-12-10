@@ -58,8 +58,11 @@ Step order: `init` (system identity, layout, manifest),
 `collect-system-logs-before` (system state at audit start),
 `collect-dmi` (raw dmidecode dumps), `collect-hardware` (OS-visible
 hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd`
-(fwupd devices / HSI / bios-settings), `collect-secure-boot-keys`
-(Secure Boot key databases via mokutil), `collect-hp-attributes`
+(fwupd devices / HSI / bios-settings), `collect-factory-keys`
+(Secure Boot key databases: the mokutil `*.txt` listings plus the raw
+`dbx`/`db`/`KEK`/`PK` payloads as `bios/factory_keys/<key>.esl`, the
+writable form `restore-factory-keys` needs),
+`collect-hp-attributes`
 (HP BIOS-settings report; fails on a product-name mismatch),
 `collect-efivars` (raw mirror of the runtime EFI variables),
 `collect-tpm` (TPM event log + PCR values), `recompute-pcr` (diffs the
@@ -76,8 +79,11 @@ status` recorded), `collect-custom-keys` (the enrolled key databases) —
 `restore-shim` (put the original shim back from `BOOTX64.EFI.back`), then
 `check-dbx-max-size` (dbx update benchmark: `dbx-fill apply/verify/restore`
 for 4–128 KiB, signed with the pivot-enrolled `/efi/mkosi.key`/`.crt`),
-then `collect-system-logs-after` (system state at audit end, incl. every
-boot of the audit).
+`restore-factory-keys` (sign and write the keys
+`collect-factory-keys` archived — `dbx`, `db`, `KEK`, `PK` bottom-up —
+back onto the machine, leaving it as found; *after* the benchmark, which
+still needs the custom KEK), then `collect-system-logs-after` (system
+state at audit end, incl. every boot of the audit).
 
 The single opt-in step is **manual** — never run by `fwaudit run`, only
 invoked explicitly:
@@ -125,9 +131,11 @@ collected *dumps* still come from dmidecode. With:
     fwupd-devices.txt, fwupd-devices.json   # collect-fwupd
     fwupd-hsi.txt, fwupd-hsi.json
     firmware-attributes.txt, firmware-attributes.json
-    factory_keys/                           # collect-secure-boot-keys
+    factory_keys/                           # collect-factory-keys
       pk.txt, kek.txt, db.txt, dbx.txt, mok.txt, mokx.txt   (mokutil -l --<key>)
       summary.txt                           (mokutil -l -a --short)
+      pk.esl, kek.esl, db.esl, dbx.esl      #   + raw payloads
+                                            #   (what restore-factory-keys writes back)
     HpSetup.txt                             # collect-hp-attributes (HP report)
     efivars/                                # collect-efivars: raw efivarfs mirror
       <Name>-<GUID>, …                      # 4-byte LE attributes + payload

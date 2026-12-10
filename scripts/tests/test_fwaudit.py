@@ -221,6 +221,25 @@ case "$1" in
 esac
 """
 
+FAKE_CHATTR = """#!/bin/sh
+# fake chattr for restore-factory-keys: the real one needs root (or a
+# filesystem that supports flags); the step's writes are driven by state,
+# not by the immutable lock succeeding.
+exit 0
+"""
+
+FAKE_SIGN_EFI_SIG_LIST = """#!/bin/sh
+# fake sign-efi-sig-list: the restore step must export $KEY/$CRT (exit 9
+# otherwise).  Copies the ESL input to the auth output and records the
+# signed variable name ($5) — argv: -k KEY -c CRT VAR IN OUT — one per
+# line in $FAKE_SIGN_VARSFILE, so tests can assert the restore ran and did
+# so bottom-up.
+[ -n "$KEY" ] && [ -n "$CRT" ] || exit 9
+cp "$6" "$7"
+echo "$5" >> "${FAKE_SIGN_VARSFILE:-/tmp/fwaudit-sign-vars}"
+exit "${FAKE_SIGN_RC:-0}"
+"""
+
 FAKE_CHIPSEC_MAIN = """#!/bin/sh
 # fake chipsec_main: -h probes the version; otherwise writes the -j <file>
 # JSON, prints a transcript, and exits with $FAKE_CHIPSEC_RC (default 0).
@@ -365,6 +384,22 @@ class FwauditTestCase(unittest.TestCase):
         os.environ["FWAUDIT_EFIVARS"] = cls._efivars
         cls.addClassCleanup(_pop_env, "FWAUDIT_EFIVARS", cls._old_efivars)
 
+        # check-dbx-max-size and restore-factory-keys sign with the custom
+        # pair: real (empty) files so the steps' existence preflight passes;
+        # the fakes check $KEY/$CRT are set, not the contents.
+        cls._signkey = tempfile.NamedTemporaryFile(prefix="fwaudit-key-",
+                                                   delete=False)
+        cls._signcrt = tempfile.NamedTemporaryFile(prefix="fwaudit-crt-",
+                                                   delete=False)
+        cls.addClassCleanup(os.unlink, cls._signkey.name)
+        cls.addClassCleanup(os.unlink, cls._signcrt.name)
+        cls._old_dbx_key = os.environ.get("FWAUDIT_DBX_KEY")
+        os.environ["FWAUDIT_DBX_KEY"] = cls._signkey.name
+        cls.addClassCleanup(_pop_env, "FWAUDIT_DBX_KEY", cls._old_dbx_key)
+        cls._old_dbx_crt = os.environ.get("FWAUDIT_DBX_CRT")
+        os.environ["FWAUDIT_DBX_CRT"] = cls._signcrt.name
+        cls.addClassCleanup(_pop_env, "FWAUDIT_DBX_CRT", cls._old_dbx_crt)
+
         # the custom-keys switch (manual steps): a fake ESP; loader files and
         # the SetupMode variable only exist when a test creates them.
         cls._esp = tempfile.mkdtemp(prefix="fwaudit-esp-")
@@ -398,6 +433,8 @@ class FwauditTestCase(unittest.TestCase):
                            ("mokutil", FAKE_MOKUTIL),
                            ("bootctl", FAKE_BOOTCTL),
                            ("dbx-fill", FAKE_DBX_FILL),
+                           ("chattr", FAKE_CHATTR),
+                           ("sign-efi-sig-list", FAKE_SIGN_EFI_SIG_LIST),
                            ("chipsec_main", FAKE_CHIPSEC_MAIN),
                            ("chipsec_util", FAKE_CHIPSEC_UTIL),
                            ("fwhunt_scan_analyzer.py", FAKE_FWHUNT)): 
@@ -547,13 +584,13 @@ class CliEndToEndTest(FwauditTestCase):
         # each step logged exactly one delimiter pair
         for name in ("init", "collect-system-logs-before", "collect-dmi",
                      "collect-hardware", "collect-fwupd",
-                     "collect-secure-boot-keys", "collect-hp-attributes",
+                     "collect-factory-keys", "collect-hp-attributes",
                      "collect-efivars", "collect-tpm",
                      "recompute-pcr", "collect-chipsec",
                      "dump-firmware", "analyze-firmware",
                      "prepare-custom-keys-switch", "finish-custom-keys-switch",
                      "check-no-shim", "collect-custom-keys", "restore-shim",
-                     "check-dbx-max-size",
+                     "check-dbx-max-size", "restore-factory-keys",
                      "collect-system-logs-after"):
             log = self.read_file("logs/steps/%s.log" % name)
             self.assertEqual(log.count("run %s ===" % name), 1, name)
@@ -714,7 +751,9 @@ class CliEndToEndTest(FwauditTestCase):
         os.chmod(pk, 0)                         # unreadable -> step fails
         self.addCleanup(os.unlink, pk)
         run_cli(["init"], self._root)
-        rc, out, err = run_cli(["run"], self._root)
+        # isolate collect-efivars: collect-factory-keys (earlier in the chain)
+        # reads the same PK and would fail the whole 'run' first
+        rc, out, err = run_cli(["run", "collect-efivars", "--force"], self._root)
         self.assertEqual(rc, 1)
         self.assertIn("could not be read", err)
         self.assertFalse(os.path.exists(os.path.join(
@@ -1328,6 +1367,170 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(self.read_file("bios/dbx-fill.txt"),
                          "".join("%d success\n" % n for n in (4, 8, 16, 32,
                                                               64, 128)))
+
+
+class FactoryKeysTest(FwauditTestCase):
+    """collect/restore the factory Secure Boot keys: raw ESL snapshot,
+
+    signed bottom-up replace, and the empty/empty no-op rules shared with
+    dbx-fill."""
+
+    SB = "d719b2cb-3d3a-4596-a3bc-dad00e67656f"          # image-security-db
+    GLOBAL = "8be4df61-93ca-11d2-aa0d-00e098032b8c"     # global variable
+    #: (file stem, var name, guid); restore goes bottom-up
+    KEYS = (("dbx", "dbx", SB), ("db", "db", SB),
+            ("kek", "KEK", GLOBAL), ("pk", "PK", GLOBAL))
+
+    def set_var(self, name, guid, payload):
+        path = os.path.join(self._efivars, "%s-%s" % (name, guid))
+        with open(path, "wb") as fh:
+            fh.write(b"\x07\x00\x00\x00" + payload)
+        self.addCleanup(_rm, path)
+
+    def read_var_payload(self, name, guid):
+        with open(os.path.join(self._efivars, "%s-%s" % (name, guid)),
+                  "rb") as fh:
+            return fh.read()[4:]
+
+    def factory_file(self, stem):
+        return os.path.join(self.host_dir(), "bios", "factory_keys",
+                            stem + ".esl")
+
+    def step(self, name):
+        run_cli(["init"], self._root)
+        return run_cli(["run", name, "--force"], self._root)
+
+    def collect(self):
+        return self.step("collect-factory-keys")
+
+    def restore(self):
+        return self.step("restore-factory-keys")
+
+    def sign_vars(self):
+        """Set an isolated $FAKE_SIGN_VARSFILE and return its path."""
+        path = os.path.join(self._root, "signed-vars")
+        old = os.environ.get("FAKE_SIGN_VARSFILE")
+        os.environ["FAKE_SIGN_VARSFILE"] = path
+        self.addCleanup(_pop_env, "FAKE_SIGN_VARSFILE", old)
+        return path
+
+    def read_sign_vars(self, path):
+        """The signer record; empty when no signing happened."""
+        try:
+            with open(path) as fh:
+                return fh.read()
+        except FileNotFoundError:
+            return ""
+
+    def set_factory(self):
+        """Populate every database, collect the backups, then swap them for
+        correspondingly-named 'custom' values (the post-pivot state)."""
+        for stem, name, guid in self.KEYS:
+            self.set_var(name, guid, b"FACTORY " + stem.encode())
+        render = lambda stem: b"CUSTOM " + stem.encode()
+        rc, _, err = self.collect()
+        self.assertEqual(rc, 0, err)
+        for stem, name, guid in self.KEYS:
+            self.set_var(name, guid, render(stem))
+        return {stem: b"FACTORY " + stem.encode() for stem, _, _ in self.KEYS}
+
+    def test_collect_snapshots_all_four_dbs(self):
+        for stem, name, guid in self.KEYS:
+            self.set_var(name, guid, b"FACTORY " + stem.encode())
+        rc, _, err = self.collect()
+        self.assertEqual(rc, 0, err)
+        for stem, _, _ in self.KEYS:
+            with open(self.factory_file(stem), "rb") as fh:
+                self.assertEqual(fh.read(), b"FACTORY " + stem.encode(), stem)
+
+    def test_collect_missing_db_records_empty(self):
+        self.set_var("KEK", self.GLOBAL, b"ONLY-KEK")
+        rc, _, err = self.collect()
+        self.assertEqual(rc, 0, err)
+        for stem in ("dbx", "db", "kek", "pk"):
+            with open(self.factory_file(stem), "rb") as fh:
+                data = fh.read()
+            self.assertEqual(data, b"ONLY-KEK" if stem == "kek" else b"", stem)
+
+    def test_restore_replaces_all_bottom_up_signed(self):
+        factory = self.set_factory()
+        sign_vars = self.sign_vars()
+        rc, _, err = self.restore()
+        self.assertEqual(rc, 0, err)
+        # every database is back to its factory payload
+        for stem, name, guid in self.KEYS:
+            self.assertEqual(self.read_var_payload(name, guid),
+                             factory[stem], stem)
+        # ... and it was signed, in bottom-up order
+        with open(sign_vars) as fh:
+            self.assertEqual(fh.read().splitlines(),
+                             ["dbx", "db", "KEK", "PK"])
+
+    def test_restore_noop_when_unchanged(self):
+        for stem, name, guid in self.KEYS:
+            self.set_var(name, guid, b"FACTORY " + stem.encode())
+        self.collect()
+        sign_vars = self.sign_vars()
+        rc, _, err = self.restore()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("already equals the backup", err)
+        self.assertEqual(self.read_sign_vars(sign_vars), "")
+        # the backups survive (audit evidence)
+        for stem, _, _ in self.KEYS:
+            self.assertTrue(os.path.exists(self.factory_file(stem)), stem)
+
+    def test_restore_empty_backup_over_missing_var_is_noop(self):
+        # a firmware without a dbx: collect records b''; restore must NOT
+        # write the empty signed dbx (OWF/OVMF EIO regression), just skip.
+        rc, _, err = self.collect()
+        self.assertEqual(rc, 0, err)
+        sign_vars = self.sign_vars()
+        rc, _, err = self.restore()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("already equals the backup", err)
+        self.assertFalse(os.path.exists(
+            os.path.join(self._efivars, "dbx-" + self.SB)))
+        self.assertEqual(self.read_sign_vars(sign_vars), "")
+
+    def test_restore_failure_reports_which_restored_and_stops(self):
+        factory = self.set_factory()
+        # sabotage 'db': replace its variable file with a directory, so the
+        # read/write of that variable fails mid-hierarchy
+        db_path = os.path.join(self._efivars, "db-" + self.SB)
+        os.unlink(db_path)
+        os.mkdir(db_path)
+        self.addCleanup(shutil.rmtree, db_path)
+        sign_vars = self.sign_vars()
+        rc, _, err = self.restore()
+        self.assertEqual(rc, 1)
+        # dbx went through; db failed; kek/pk never attempted
+        self.assertEqual(self.read_var_payload("dbx", self.SB), factory["dbx"])
+        self.assertIn("key restoration FAILED", err)
+        self.assertIn("dbx: restored", err)
+        self.assertIn("db: FAILED (IsADirectoryError", err)
+        self.assertIn("not attempted (stopped after the failure): KEK, PK", err)
+        with open(sign_vars) as fh:
+            self.assertEqual(fh.read().splitlines(), ["dbx"])
+
+    def test_restore_fails_without_factory_backup(self):
+        rc, _, err = self.step("restore-factory-keys")
+        self.assertEqual(rc, 1)
+        self.assertIn("no factory backup for: dbx, db, kek, pk", err)
+        self.assertIn("collect-factory-keys", err)
+
+    def test_restore_fails_without_signing_pair(self):
+        self.collect()          # backups exist, so only signing can fail
+        old_key, old_crt = (os.environ.get("FWAUDIT_DBX_KEY"),
+                            os.environ.get("FWAUDIT_DBX_CRT"))
+        os.environ["FWAUDIT_DBX_KEY"] = "/nonexistent/key"
+        os.environ["FWAUDIT_DBX_CRT"] = "/nonexistent/crt"
+        self.addCleanup(_pop_env, "FWAUDIT_DBX_KEY", old_key)
+        self.addCleanup(_pop_env, "FWAUDIT_DBX_CRT", old_crt)
+        rc, _, err = run_cli(["run", "restore-factory-keys", "--force"],
+                             self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot sign", err)
+        self.assertIn("firmware is not in Setup Mode", err)
 
 
 class StateMachineTest(FwauditTestCase):

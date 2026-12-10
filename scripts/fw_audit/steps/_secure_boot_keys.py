@@ -5,10 +5,13 @@ into a destination directory: one ``mokutil -l --<key>`` listing per key
 (pk/kek/db/dbx/mok/mokx) plus the ``mokutil -l -a --short`` summary, which
 cross-references each key with its human-readable certificate name.
 
-``collect-secure-boot-keys`` saves them under ``bios/factory_keys/``;
+``collect-factory-keys`` saves them under ``bios/factory_keys/``;
 ``collect-custom-keys`` re-runs the identical collection *after* enrolling
 custom keys, saving to ``bios/custom_keys/`` so the factory-vs-custom
-comparison is mechanical.  Keeping the per-key dump here (not in the step
+comparison is mechanical.  The factory step additionally snapshots the
+raw database payloads (``bios/factory_keys/*.esl``) for the
+``restore-factory-keys`` step; the shared mokutil dump is what diffing
+needs.  Keeping the per-key dump here (not in the step
 modules) is what lets both share it, mirroring ``_system_logs.py`` for the
 before/after log snapshots.
 

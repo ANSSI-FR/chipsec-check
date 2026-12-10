@@ -6,7 +6,9 @@ bracket everything in between.  The custom-keys pivot runs first
 (``prepare-`` + ``finish-custom-keys-switch``, reboot points; its rollback
 is manual; then ``check-no-shim`` / ``collect-custom-keys`` /
 ``restore-shim``), and only then the dbx benchmark — it signs dbx writes
-with the custom KEK the pivot enrolled.
+with the custom KEK the pivot enrolled.  ``restore-factory-keys`` returns
+the machine to the keys ``collect-factory-keys`` archived — it must sit
+*after* the benchmark, which needs the custom KEK.
 """
 
 from . import init  # noqa: F401  (registration side effect)
@@ -14,7 +16,7 @@ from . import collect_system_logs_before  # noqa: F401  (registration side effec
 from . import collect_dmi  # noqa: F401  (registration side effect)
 from . import collect_hardware  # noqa: F401  (registration side effect)
 from . import collect_fwupd  # noqa: F401  (registration side effect)
-from . import collect_secure_boot_keys  # noqa: F401  (registration side effect)
+from . import collect_factory_keys  # noqa: F401  (registration side effect; also the mokutil .txt dumps)
 from . import collect_hp_attributes  # noqa: F401  (registration side effect)
 from . import collect_efivars  # noqa: F401  (registration side effect)
 from . import collect_tpm  # noqa: F401  (registration side effect)
@@ -29,4 +31,5 @@ from . import check_no_shim  # noqa: F401  (registration side effect)
 from . import collect_custom_keys  # noqa: F401  (registration side effect)
 from . import restore_shim  # noqa: F401  (registration side effect)
 from . import check_dbx_max_size  # noqa: F401  (registration side effect; post-pivot)
+from . import restore_factory_keys  # noqa: F401  (registration side effect; post-benchmark)
 from . import collect_system_logs_after  # noqa: F401  (registration side effect; must stay last)

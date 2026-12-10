@@ -1,6 +1,6 @@
 """collect-custom-keys — the Secure Boot keys after enrolling the custom ones.
 
-Re-runs the identical dump as ``collect-secure-boot-keys`` (see
+Re-runs the identical dump as ``collect-factory-keys`` (see
 ``_secure_boot_keys.collect_keys``) *after* the custom keys were enrolled
 and the shim removed, saving to ``bios/custom_keys/`` instead of
 ``bios/factory_keys/`` — the factory-vs-custom comparison then reduces to

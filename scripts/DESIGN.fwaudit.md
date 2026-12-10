@@ -14,8 +14,10 @@ record design notes as steps get added.
   identity, tree, manifest), `collect-system-logs-before` (system state at
   audit start), `collect-dmi` (the raw dmidecode dumps), `collect-hardware`
   (OS-visible hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd`
-  (fwupd devices / HSI / bios-settings), `collect-secure-boot-keys` (the
-  Secure Boot key databases, via mokutil), `collect-hp-attributes` (the
+  (fwupd devices / HSI / bios-settings), `collect-factory-keys` (the
+  Secure Boot key databases: the mokutil listings and the raw
+  `dbx`/`db`/`KEK`/`PK` payloads as `bios/factory_keys/<key>.esl` so the
+  restore step can write them back), `collect-hp-attributes` (the
   HP BIOS-settings report, when it names this host), `collect-efivars`
   (raw mirror of the runtime EFI variables), `collect-tpm` (TPM
   event log + PCRs + identity), `recompute-pcr` (diffs the
@@ -28,7 +30,11 @@ record design notes as steps get added.
   `collect-custom-keys` (archive the newly enrolled keys), `restore-shim`
   (put the original shim back) — then `check-dbx-max-size` (dbx update
   benchmark: dbx-fill apply/verify/restore for 4–128 KiB, signed with the
-  pivot-enrolled `/efi/mkosi.{key,crt}`), and `collect-system-logs-after`
+  pivot-enrolled `/efi/mkosi.{key,crt}`), `restore-factory-keys` (sign and
+  write `dbx`/`db`/`KEK`/`PK` bottom-up back to the `collect-factory-keys`
+  payloads, returning the machine to its pre-audit keys — it needs the
+  custom KEK/PK, so it runs *after* the benchmark), and
+  `collect-system-logs-after`
   (system state at audit end, incl. every boot of the audit).  The single
   **manual** opt-in step is `rollback-custom-keys-switch` — the undo,
   runnable only between prepare and its reboot (see "The custom-keys
@@ -43,7 +49,9 @@ record design notes as steps get added.
 - Collected data: `hardware/` holds the dmidecode dumps and the
   lshw/lspci/lsusb/lscpu reference, `bios/` the fwupd dumps
   (`fwupd-devices.*`, `fwupd-hsi.*`, `firmware-attributes.*`), the Secure
-  Boot key databases under `factory_keys/`, the HP BIOS-settings report
+  Boot key databases under `factory_keys/` (mokutil listings **and** the
+  raw `pk/kek/db/dbx.esl` payloads of `collect-factory-keys`), the HP
+  BIOS-settings report
   (`HpSetup.txt`, when it names this host), a raw mirror of the runtime
   EFI variables under `efivars/`, the TPM
   artifacts (`tpm_eventlog.{bin,txt}`, `tpm_pcr.txt`, `tpm2-info.txt`),
@@ -271,7 +279,7 @@ out — it overlaps with the fwsetup tool and belongs to a dedicated step.
 
 ### The secure-boot keys step
 
-`collect-secure-boot-keys` dumps the Secure Boot key databases into
+`collect-factory-keys` dumps the Secure Boot key databases into
 `bios/factory_keys/`: one `mokutil -l --<key>` listing per database, plus
 the `mokutil -l -a --short` summary that names each certificate:
 
@@ -413,7 +421,7 @@ the path (tests).
 little-endian EFI variable attributes followed by the payload).  It is
 the forensics mirror; interpreting variables belongs to dedicated steps
 (the secure-boot halves go through `mokutil` in
-`collect-secure-boot-keys`, etc.).
+`collect-factory-keys`, etc.).
 
 **It must not use `cp`.**  efivarfs files are not seekable (`lseek`
 returns `ESPIPE` — "Illegal seek"), and GNU `cp` insists on lseek()ing
@@ -624,7 +632,7 @@ scripts/
       collect_dmi.py  dmidecode dumps
       collect_hardware.py  OS-visible hardware reference (lshw/lspci/…)
       collect_fwupd.py     fwupd devices / HSI / bios-settings
-      collect_secure_boot_keys.py  Secure Boot key databases (mokutil, factory_keys/)
+      collect_factory_keys.py  mokutil listings + raw dbx/db/KEK/PK payloads (factory_keys/*.txt, *.esl)
       collect_hp_attributes.py HP BIOS-settings report (bios/HpSetup.txt)
       collect_efivars.py  raw efivarfs mirror (bios/efivars; streams, no cp)
       collect_tpm.py       TPM event log + PCRs
@@ -639,8 +647,10 @@ scripts/
       collect_custom_keys.py  post-switch key dump (custom_keys/)
       restore_shim.py  put the shim back from BOOTX64.EFI.back
       check_dbx_max_size.py  dbx update benchmark (bios/dbx-fill.txt; post-pivot)
+      restore_factory_keys.py  sign+write dbx/db/KEK/PK back from factory_keys
       _secure_boot_keys.py  shared key-dump logic (not a step; reused by the
                             custom_keys step)
+      _factory_keys.py  shared factory-keys names/paths (collect+restore pair)
       _system_logs.py  shared before/after logic (not a step)
       collect_system_logs_after.py  audit-end snapshot + journal window
   tests/
@@ -717,12 +727,14 @@ can coexist with a directory called `fw_audit/` — same pattern as
     journalctl in the `-before` phase only.  Note: `--version` is not
     universal — `lshw` only answers single-dash `-version`, and `--version`
     prints its full help text and exits 1 (verified against the man page).
-13. **Secure-boot keys**: `collect-secure-boot-keys` uses `mokutil -l --<key>`
+13. **Secure-boot keys**: `collect-factory-keys` uses `mokutil -l --<key>`
     per database (pk/kek/db/dbx/mok/mokx) plus `mokutil -l -a --short` into
     `bios/factory_keys/` instead of dump_system's `efi-readvar` loop (absent
-    from the historical image, and blind to the shim MokList anyway).  The
+    from the historical image, and blind to the shim MokList anyway), and
+    additionally mirrors the raw `dbx`/`db`/`KEK`/`PK` payloads into the
+    same directory as `*.esl` for the restore step.  The
     per-database dump is shared (`fw_audit/steps/_secure_boot_keys.py::
-    collect_keys(…, dest_dir)`), so a future `collect-custom-keys` step can
+    collect_keys(…, dest_dir)`), so the `collect-custom-keys` step can
     dump the same data into `bios/custom_keys/` after enrolling our own keys.
 14. **HP attributes**: `collect-hp-attributes` archives `/efi/HpSetup.txt`
     into `bios/` only when the file exists *and* its `Product Name` entry
@@ -803,7 +815,7 @@ can coexist with a directory called `fw_audit/` — same pattern as
     missing artifact — no bootctl — fails, a nonzero exit that still
     produced it is noted).
 23. **collect-custom-keys** (default chain): re-runs the
-    `collect-secure-boot-keys` dump (shared `collect_keys`) into
+    `collect-factory-keys` mokutil dump (shared `collect_keys`) into
     `bios/custom_keys/` after the switch, so the factory-vs-custom
     comparison is a diff of the two directories; MOK/MOKX are expected
     empty for lack of a shim.
@@ -828,3 +840,25 @@ can coexist with a directory called `fw_audit/` — same pattern as
     variable EIOs on OVMF), so a `fail apply` cycle still restores
     cleanly.  Adapted from dbx-fill's
     `apply | verify | restore` in the same checkout.
+26. **collect-factory-keys / restore-factory-keys** (default chain): the
+    mokutil listings (`*.txt`) are for humans; the restore needs the raw
+    payloads.  `collect-factory-keys` (one step) dumps both into
+    `bios/factory_keys/` — the mokutil listings via the shared
+    `collect_keys`, and the raw `dbx`/`db`/`KEK`/`PK` payloads as
+    `*.esl` (absent database ⇒ empty file) — before the pivot
+    mutates them.  `restore-factory-keys` runs *after* `check-dbx-max-size`
+    — the benchmark must still be able to sign with the custom KEK — and
+    replaces the four databases **bottom-up** (dbx, db, KEK, PK), signing
+    each write with the same pair the benchmark uses
+    (`$FWAUDIT_DBX_KEY`/`$FWAUDIT_DBX_CRT` if set, else `$KEY`/`$CRT`,
+    else `/efi/mkosi.{key,crt}`): the custom pair is both the KEK and
+    the PK, so it signs the
+    dbx/db writes as KEK, the KEK write as PK and the PK write as the PK
+    itself.  In Setup Mode the writes are raw.  Restores are **replaces,
+    never appends**, and a database already equal to its backup is skipped
+    — including the empty/empty case, carrying over the dbx-fill fix
+    (writing an empty signed dbx to a *missing* variable EIOs on OVMF).
+    **Fail-fast**: on a failure the loop stops and the step reports which
+    restores worked and which one failed ("dbx: restored; db: FAILED
+    (…); not attempted: KEK, PK"), so the rest can be retried with
+    `fwaudit next` after fixing the cause.
