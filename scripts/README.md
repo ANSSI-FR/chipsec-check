@@ -114,6 +114,10 @@ fwaudit status            # show where the audit stands on this machine
 fwaudit next              # run the next pending step
 fwaudit run [STEP]        # run STEP; without an argument, run all pending
                           # steps until a reboot point or an error is reached
+fwaudit next|run --auto-reboot[=SECONDS]
+                          # after a reboot-requiring step, schedule the reboot
+                          # itself; bare flag = 10 s, --auto-reboot=15 = 15 s;
+                          # cancel with 'systemctl reboot --when=cancel'
 fwaudit skip [STEP]       # add STEP (default: the pending one) to the skip
                           # list; the chain bypasses it until run explicitly
 ```

@@ -9,6 +9,13 @@
                             list; skipped steps are bypassed by the chain
                             until an explicit 'fwaudit run <STEP>' lifts it
 
+  fwaudit next|run --auto-reboot[=SECONDS]
+                            schedule the reboot itself after a reboot-requiring
+                            step, so the operator does not have to type it
+                            ('systemctl reboot --when=+Ns'); default grace 10 s,
+                            '--auto-reboot=15' = 15 s; cancel pending with
+                            'systemctl reboot --when=cancel'
+
 Output goes under ``$FWAUDIT_ROOT`` (default ``/srv``); ``--root`` overrides
 it.  Per-step output is appended to ``logs/steps/<step>.log`` and collected
 files land under the host directory (``hardware/``, ``bios/``, …).
@@ -17,6 +24,7 @@ files land under the host directory (``hardware/``, ``bios/``, …).
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
 from typing import Optional
 
@@ -28,6 +36,53 @@ from .state import (FWAUDIT_ROOT, DEFAULT_ROOT, AuditError, NotInitialized, Stat
                     resolve_root)
 
 PROG = "fwaudit"
+
+#: Default grace period (seconds) before the --auto-reboot fires
+#: (--auto-reboot without a value).
+DEFAULT_AUTO_REBOOT_WHEN = 10
+
+
+def _maybe_auto_reboot(args, state: State, name: str) -> None:
+    """After a successful reboot_after step, schedule the reboot (--auto-reboot).
+
+    ``--auto-reboot`` alone means the default grace
+    (``DEFAULT_AUTO_REBOOT_WHEN``); ``--auto-reboot=SECONDS`` overrides it.
+    Called only once the step was marked done and its logs written, so the
+    reboot never races the audit bookkeeping.  ``systemctl reboot --when``
+    schedules asynchronously and is cancelable with ``systemctl reboot
+    --when=cancel`` (the copy-pastable escape shown to the operator).
+    """
+    seconds = getattr(args, "auto_reboot", None)
+    if seconds is None:
+        return
+    step = STEPS.get(name)
+    if step is None or not step.reboot_after:
+        return
+    state.note("[fwaudit] rebooting automatically in %d second%s, cancel "
+               "with: systemctl reboot --when=cancel"
+               % (seconds, "s" if seconds != 1 else ""))
+    proc = subprocess.run(
+        ["systemctl", "reboot", "--when=+%ds" % seconds],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace")
+    out = proc.stdout.strip()
+    if proc.returncode == 0:
+        state.append_log(name, "# auto-reboot: systemctl reboot "
+                         "--when=+%ds (%s)\n" % (seconds, out))
+        if out:
+            state.note("[fwaudit] %s" % out)
+    else:
+        state.note("[fwaudit] error: could not schedule the reboot (rc=%d): %s"
+                   % (proc.returncode, out))
+        state.note("[fwaudit]    reboot manually with 'systemctl reboot'")
+
+
+def _seconds(value: str) -> int:
+    n = int(value)
+    if n < 0:
+        raise argparse.ArgumentTypeError(
+            "--auto-reboot must be a non-negative integer of seconds")
+    return n
 
 
 # -- commands -----------------------------------------------------------------
@@ -87,7 +142,10 @@ def cmd_next(args, state: State) -> int:
     if name is None:
         state.note("[fwaudit] audit complete")
         return 0
-    return run_step(state, name, force=False)
+    rc = run_step(state, name, force=False)
+    if rc == 0:
+        _maybe_auto_reboot(args, state, name)
+    return rc
 
 
 def cmd_run(args, state: State) -> int:
@@ -104,8 +162,17 @@ def cmd_run(args, state: State) -> int:
     else:
         state.require_initialized()
     if target:
-        return run_step(state, target, force=args.force)
-    return run_pending(state)
+        rc = run_step(state, target, force=args.force)
+        if rc == 0:
+            _maybe_auto_reboot(args, state, target)
+        return rc
+
+    def on_reboot(name: str) -> None:
+        _maybe_auto_reboot(args, state, name)
+
+    return run_pending(state,
+                       on_reboot=(on_reboot if args.auto_reboot is not None
+                                  else None))
 
 
 def cmd_skip(args, state: State) -> int:
@@ -155,6 +222,18 @@ def build_parser() -> argparse.ArgumentParser:
                                default=argparse.SUPPRESS,
                                help=argparse.SUPPRESS)
 
+    # --auto-reboot for the run-like commands (next and run): bare flag =
+    # default grace (10 s), --auto-reboot=SECONDS overrides.  No flag, no
+    # auto-reboot.
+    reboot_anywhere = argparse.ArgumentParser(add_help=False)
+    reboot_anywhere.add_argument(
+        "--auto-reboot", nargs="?", const=DEFAULT_AUTO_REBOOT_WHEN,
+        type=_seconds, metavar="SECONDS",
+        help="after a reboot-requiring step, schedule the reboot itself "
+             "(systemctl reboot --when=+Ns); bare --auto-reboot waits %d s, "
+             "--auto-reboot=15 waits 15 s; cancel with 'systemctl reboot "
+             "--when=cancel'" % DEFAULT_AUTO_REBOOT_WHEN)
+
     sub = parser.add_subparsers(dest="command", required=True)
 
     init = sub.add_parser("init", parents=[root_anywhere],
@@ -166,10 +245,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status", parents=[root_anywhere],
                    help="show audit progress").set_defaults(func=cmd_status)
 
-    sub.add_parser("next", parents=[root_anywhere],
+    sub.add_parser("next", parents=[root_anywhere, reboot_anywhere],
                    help="run the next pending step").set_defaults(func=cmd_next)
 
-    run = sub.add_parser("run", parents=[root_anywhere],
+    run = sub.add_parser("run", parents=[root_anywhere, reboot_anywhere],
                          help="run a step, or all pending steps until a reboot/error")
     run.add_argument("step", nargs="?", default=None,
                      metavar="STEP", help="step to run (default: all pending)")

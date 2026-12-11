@@ -172,8 +172,14 @@ def run_step(state: State, name: str, force: bool = False) -> int:
     return rc
 
 
-def run_pending(state: State) -> int:
-    """Run pending steps until completion, a reboot point, or an error."""
+def run_pending(state: State,
+                on_reboot: Optional[Callable[[str], None]] = None) -> int:
+    """Run pending steps until completion, a reboot point, or an error.
+
+    After a ``reboot_after`` step completes, ``on_reboot`` (if given) is
+    called with the step name — e.g. to schedule an automatic reboot —
+    *after* the step was marked done and its log written.
+    """
     while True:
         name = pending_step(state)
         if name is None:
@@ -183,4 +189,6 @@ def run_pending(state: State) -> int:
         if rc != 0:
             return rc
         if STEPS[name].reboot_after:
+            if on_reboot is not None:
+                on_reboot(name)
             return 0

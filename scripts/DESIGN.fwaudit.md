@@ -629,6 +629,7 @@ into `logs/versions/` (click CLI, no `--version`).
 
 ```
 fwaudit --root DIR init|status|next|run [STEP] [--force]
+fwaudit next|run [STEP] --auto-reboot[=SECONDS]
 ```
 
 - `--root` accepted before or after the subcommand (`default=SUPPRESS` on the
@@ -643,6 +644,15 @@ fwaudit --root DIR init|status|next|run [STEP] [--force]
 - `run` — with `STEP`, run that step (strict/force rules from §4); without
   `STEP`, repeatedly run pending steps until completion, a reboot point, or
   the first error.
+- `--auto-reboot[=SECONDS]` (with `next`/`run`) — after a `reboot_after`
+  step completes successfully, schedule the reboot itself instead of only
+  printing "reboot required": `systemctl reboot --when=+Ns` with a grace
+  period of the flag's value — bare `--auto-reboot` = 10 s,
+  `--auto-reboot=15` = 15 s; no flag means no auto-reboot.  The scheduling
+  runs only *after* the step was marked done and its log written; a failing
+  scheduler is noted loudly, not fatal (the audit state is consistent and
+  the operator reboots manually).  The scheduled reboot can be cancelled
+  with the copy-pastable `systemctl reboot --when=cancel`.
 
 Exit codes: 0 success, 1 error, 2 usage.  Diagnostics on stderr; stdout is
 reserved for data output (nothing prints there so far).

@@ -201,6 +201,19 @@ esac
 exit "${FAKE_BOOTCTL_RC:-0}"
 """
 
+FAKE_SYSTEMCTL = """#!/bin/sh
+# fake systemctl for --auto-reboot: records the invocation (so tests can
+# assert the schedule happened with the right grace period) and mimics
+# systemd's confirmation line; exit rc from $FAKE_SYSTEMCTL_RC.
+echo "$@" >> "${FAKE_SYSTEMCTL_VARSFILE:-/tmp/fwaudit-systemctl-vars}"
+case "$@" in
+  "reboot --when="*)
+    echo "Reboot scheduled, use 'systemctl reboot --when=cancel' to cancel."
+    ;;
+esac
+exit "${FAKE_SYSTEMCTL_RC:-0}"
+"""
+
 FAKE_DBX_FILL = """#!/bin/sh
 # fake dbx-fill for check-dbx-max-size: the step must export $KEY/$CRT
 # (the /efi/mkosi.{key,crt} pair) — exit 9 otherwise.  apply records the
@@ -465,6 +478,7 @@ class FwauditTestCase(unittest.TestCase):
                            ("tpm2_getcap", FAKE_TPM_GETCAP),
                            ("mokutil", FAKE_MOKUTIL),
                            ("bootctl", FAKE_BOOTCTL),
+                           ("systemctl", FAKE_SYSTEMCTL),
                            ("dbx-fill", FAKE_DBX_FILL),
                            ("chattr", FAKE_CHATTR),
                            ("sign-efi-sig-list", FAKE_SIGN_EFI_SIG_LIST),
@@ -553,6 +567,20 @@ class FwauditTestCase(unittest.TestCase):
         return path
 
     def read_bootctl_vars(self, path):
+        if not os.path.exists(path):
+            return []
+        with open(path) as fh:
+            return fh.read().splitlines()
+
+    def systemctl_vars(self):
+        """Point $FAKE_SYSTEMCTL_VARSFILE at an isolated file and return it."""
+        path = os.path.join(self._root, "systemctl-vars")
+        old = os.environ.get("FAKE_SYSTEMCTL_VARSFILE")
+        os.environ["FAKE_SYSTEMCTL_VARSFILE"] = path
+        self.addCleanup(_pop_env, "FAKE_SYSTEMCTL_VARSFILE", old)
+        return path
+
+    def read_systemctl_vars(self, path):
         if not os.path.exists(path):
             return []
         with open(path) as fh:
@@ -1323,6 +1351,98 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(rc, 7)
         self.assertIn("bootctl set-timeout-oneshot 1 failed (rc=7)", err)
         self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "prepare-custom-keys-switch")))
+
+    # -- --auto-reboot ---------------------------------------------------------
+
+    def test_auto_reboot_run_target_with_equal_value(self):
+        # 'run <reboot-step> --auto-reboot=15' executes the step (marked done,
+        # logged) and then schedules the reboot with a 15 s grace period
+        varsfile = self.systemctl_vars()
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "prepare-custom-keys-switch", "--force",
+                                "--auto-reboot=15"], self._root)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("rebooting automatically in 15 seconds, cancel with: "
+                      "systemctl reboot --when=cancel", err)
+        self.assertEqual(self.read_systemctl_vars(varsfile),
+                         ["reboot --when=+15s"])
+        # the step still completed properly before the reboot was scheduled
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "prepare-custom-keys-switch")))
+        self.assertIn("exit 0 ===",
+                      self.read_file("logs/steps/prepare-custom-keys-switch.log"))
+        self.assertIn("auto-reboot: systemctl reboot --when=+15s",
+                      self.read_file("logs/steps/prepare-custom-keys-switch.log"))
+
+    def test_auto_reboot_bare_flag_defaults_to_10(self):
+        varsfile = self.systemctl_vars()
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "prepare-custom-keys-switch", "--force",
+                                "--auto-reboot"], self._root)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("rebooting automatically in 10 seconds, cancel with: "
+                      "systemctl reboot --when=cancel", err)
+        self.assertEqual(self.read_systemctl_vars(varsfile),
+                         ["reboot --when=+10s"])
+
+    def test_auto_reboot_next_after_reboot_step(self):
+        # a plain 'run' reaches prepare (first reboot point) and stops;
+        # 'next --auto-reboot' then runs the next reboot step (finish) and
+        # schedules the reboot after it
+        self.set_setup_mode()
+        self.loader_files()
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run"], self._root)
+        self.assertIn("reboot required", err)
+        varsfile = self.systemctl_vars()
+        rc, out, err = run_cli(["next", "--auto-reboot"], self._root)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("rebooting automatically in 10 seconds", err)
+        self.assertEqual(self.read_systemctl_vars(varsfile),
+                         ["reboot --when=+10s"])
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "finish-custom-keys-switch")))
+        self.addCleanup(_rm, self.esp("EFI", "BOOT", "BOOTX64.EFI.back"))
+
+    def test_auto_reboot_run_without_target_schedules(self):
+        # the run_pending callback path: 'run --auto-reboot' runs the whole
+        # chain up to the first reboot point, then schedules
+        varsfile = self.systemctl_vars()
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "--auto-reboot"], self._root)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("reboot required", err)
+        self.assertIn("rebooting automatically in 10 seconds", err)
+        self.assertEqual(self.read_systemctl_vars(varsfile),
+                         ["reboot --when=+10s"])
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "prepare-custom-keys-switch")))
+
+    def test_no_auto_reboot_flag_leaves_reboot_to_operator(self):
+        varsfile = self.systemctl_vars()
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "prepare-custom-keys-switch", "--force"],
+                               self._root)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("reboot required", err)
+        self.assertEqual(self.read_systemctl_vars(varsfile), [])
+
+    def test_auto_reboot_systemctl_failure_is_noted_not_fatal(self):
+        # the step finished; only the convenience reboot failed — say so
+        # loudly (the operator must reboot manually) but keep rc 0
+        os.environ["FAKE_SYSTEMCTL_RC"] = "1"
+        self.addCleanup(_pop_env, "FAKE_SYSTEMCTL_RC", None)
+        varsfile = self.systemctl_vars()
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "prepare-custom-keys-switch", "--force",
+                                "--auto-reboot"], self._root)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("could not schedule the reboot (rc=1)", err)
+        self.assertIn("reboot manually with 'systemctl reboot'", err)
+        self.assertEqual(self.read_systemctl_vars(varsfile),
+                         ["reboot --when=+10s"])
+        self.assertTrue(os.path.exists(os.path.join(
             self.host_dir(), "state", "done", "prepare-custom-keys-switch")))
 
     def test_finish_custom_keys_switch_happy(self):
