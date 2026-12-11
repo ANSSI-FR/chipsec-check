@@ -180,7 +180,8 @@ collected *dumps* still come from dmidecode. With:
     fwhunt_rules.txt       # analyze-firmware: sha256 of every FwHunt rule file
                           #   + tree-sha256 (rules-dir provenance snapshot)
   state/
-    manifest.json           # machine identity snapshot (dmi + cpu family), written at init
+    manifest.json           # machine identity snapshot (dmi + cpu family), written at init;
+                            #   'updated' re-stamped by every run/next
     current                 # next step to run ("done" when finished)
     skip                    # steps bypassed by the chain ('fwaudit skip')
     done/<step>             # completion markers

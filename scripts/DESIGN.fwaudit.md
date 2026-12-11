@@ -106,6 +106,9 @@ share the same `srv/` namespace without collision.
   `AMD`; other ids kept verbatim with `vendor` null) for the future chipsec
   steps; root, host path, `created`/`updated` timestamps, fwaudit version.
   Written by `init`, refreshed on `--force` re-runs (keeping `created`).
+  `updated` is re-stamped by *every* `fwaudit run`/`next` that executes a
+  step (`State.touch`), so it tracks the last audit activity rather than the
+  init time — which is what the report's init section displays.
 - `state/current` — name of the *next* step to run; `done` when the audit is
   finished.  Missing = audit not started yet.
 - `state/done/<step>` — completion markers (timestamps).  `current` is the

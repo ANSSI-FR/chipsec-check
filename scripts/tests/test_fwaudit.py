@@ -681,6 +681,37 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(step_log.count("run init ==="), 1)
         self.assertEqual(step_log.count("exit 0 ==="), 1)
 
+    def test_run_and_next_update_manifest_updated(self):
+        # 'updated' means "last run activity", not the init time: every
+        # 'next'/'run' stamps the manifest again (created stays put).
+        run_cli(["init"], self._root)
+        path = os.path.join(self.host_dir(), "state", "manifest.json")
+        with open(path) as fh:
+            base = json.load(fh)
+
+        def freeze(updated):
+            data = dict(base)
+            data["updated"] = updated
+            with open(path, "w") as fh:
+                json.dump(data, fh)
+
+        freeze("2000-01-01T00:00:00+00:00")
+        rc, out, err = run_cli(["next"], self._root)   # collect-system-logs-before
+        self.assertEqual(rc, 0, err)
+        m = self.manifest()
+        self.assertGreater(m["updated"], "2000-01-01T00:00:00+00:00")
+        self.assertEqual(m["created"], base["created"])
+
+        freeze("2000-01-01T00:00:00+00:00")
+        rc, out, err = run_cli(["run", "collect-dmi"], self._root)
+        self.assertEqual(rc, 0, err)
+        m = self.manifest()
+        self.assertGreater(m["updated"], "2000-01-01T00:00:00+00:00")
+        self.assertEqual(m["created"], base["created"])
+
+        # the file still parses and keeps the other identity fields
+        self.assertEqual(m["dmi"]["manufacturer"], "LENOVO")
+
     def test_run_collects_dmi_dumps(self):
         # the whole audit — custom-keys pivot and its two reboots included
         rc, out, err = self.run_to_completion()

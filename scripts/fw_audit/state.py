@@ -8,7 +8,8 @@ Layout of one audit (root defaults to ``/srv``):
   logs/                           # run summaries, version snapshots, step logs
     steps/<step>.log              # append-only per-step output
   state/
-    manifest.json                 # machine identity snapshot (written at init)
+    manifest.json                 # machine identity snapshot (written at init;
+                                  #   'updated' re-stamped by every run/next)
     current                       # next step to run ("done" when finished)
     skip                          # steps the operator bypassed ('fwaudit skip')
     done/<step>                   # completion markers (timestamped)
@@ -165,6 +166,26 @@ class State:
             "created": (existing or {}).get("created") or _timestamp(),
             "updated": _timestamp(),
         }
+        tmp = self.manifest_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        tmp.replace(self.manifest_path)
+
+    def touch(self) -> None:
+        """Stamp ``updated`` in the manifest: audit activity happened.
+
+        Every ``fwaudit run``/``next`` that executes a step calls this, so
+        ``manifest.json``'s ``updated`` reflects the last run rather than
+        the init time (until this existed, only ``init`` rewrote the
+        manifest).  Read/save pattern mirrors :meth:`save_manifest`, without
+        re-reading the identity.  No-op before the manifest exists.
+        """
+        if self.host_dir is None or not self.manifest_path.exists():
+            return
+        try:
+            data = json.loads(self.manifest_path.read_text())
+        except (OSError, ValueError):
+            return  # unreadable manifest: leave it as it is
+        data["updated"] = _timestamp()
         tmp = self.manifest_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
         tmp.replace(self.manifest_path)

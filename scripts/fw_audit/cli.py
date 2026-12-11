@@ -145,6 +145,7 @@ def cmd_next(args, state: State) -> int:
     rc = run_step(state, name, force=False)
     if rc == 0:
         _maybe_auto_reboot(args, state, name)
+    state.touch()       # 'updated' = last run activity, not the init time
     return rc
 
 
@@ -165,14 +166,17 @@ def cmd_run(args, state: State) -> int:
         rc = run_step(state, target, force=args.force)
         if rc == 0:
             _maybe_auto_reboot(args, state, target)
+        state.touch()   # 'updated' = last run activity, not the init time
         return rc
 
     def on_reboot(name: str) -> None:
         _maybe_auto_reboot(args, state, name)
 
-    return run_pending(state,
-                       on_reboot=(on_reboot if args.auto_reboot is not None
-                                  else None))
+    rc = run_pending(state,
+                     on_reboot=(on_reboot if args.auto_reboot is not None
+                                else None))
+    state.touch()       # 'updated' = last run activity, not the init time
+    return rc
 
 
 def cmd_skip(args, state: State) -> int:
