@@ -31,3 +31,13 @@ $(find /usr/src/kernels -maxdepth 3 -name sign-file) sha256 ${SRCDIR}/mkosi.{key
 cp ${SRCDIR}/mkosi.{key,crt} /efi/
 # encode as DER so that MOK manager can load it
 openssl x509 -outform DER -in /efi/mkosi.crt -out /efi/mkosi.der
+
+# Add an authenticated empty ESL to clear the dbx when performing systemd-boot
+# auto-enroll
+# Note that we use a *nonzero-sized* empty ESL to install an empty DBX, rather
+# than /dev/null which would delete the DBX. This is necessary to avoid errors
+# if entering Setup Mode has cleared the DBX: deleting a non-existing variable
+# returns EFI_NOT_FOUND, and systemd-boot then fails the auto-enroll, writing
+# only the DB.
+mkdir -p /efi/loader/keys/auto
+sign-efi-sig-list -k /efi/mkosi.key -c /efi/mkosi.crt dbx /efi/loader/keys/empty.esl /efi/loader/keys/auto/dbx.auth
