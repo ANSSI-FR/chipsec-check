@@ -8,6 +8,9 @@
   fwaudit skip [STEP]       add STEP (default: the pending step) to the skip
                             list; skipped steps are bypassed by the chain
                             until an explicit 'fwaudit run <STEP>' lifts it
+  fwaudit report [DIR]      analyze an audit directory (default: this
+                            machine's audit under root) and write
+                            fwaudit-results.md at its root
 
   fwaudit next|run --auto-reboot[=SECONDS]
                             schedule the reboot itself after a reboot-requiring
@@ -26,12 +29,14 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+from pathlib import Path
 from typing import Optional
 
-from . import __version__, steps  # noqa: F401  (importing steps registers them)
+from . import __version__, sections, steps  # noqa: F401  (importing steps/sections registers them)
 from .dmi import DmiError
 from .registry import (STEPS, _advance, ordered_steps, pending_step,
                        run_pending, run_step, step_names)
+from .report import Report, write_report
 from .state import (FWAUDIT_ROOT, DEFAULT_ROOT, AuditError, NotInitialized, State,
                     resolve_root)
 
@@ -207,6 +212,32 @@ def cmd_skip(args, state: State) -> int:
     return 0
 
 
+def cmd_report(args, state: State) -> int:
+    """Analyze an audit directory and write ``fwaudit-results.md`` at its root.
+
+    With no DIR, the current machine's audit (under the output root) is
+    analyzed.  One-shot: every report section runs once, and the markdown
+    document is regenerated (atomically) — there is no incremental state.
+    """
+    if args.path:
+        host = Path(args.path).expanduser().resolve()
+    else:
+        host = state.root / state.get_dmi().vendor_dir / state.get_dmi().model_dir
+    if not host.is_dir() or not (host / "state" / "manifest.json").is_file():
+        if args.path:
+            raise AuditError(
+                "%s: not an initialized fwaudit audit (no "
+                "state/manifest.json)." % host)
+        raise AuditError(
+            "no audit for this machine at %s; run 'fwaudit init' first, "
+            "or pass a directory to 'fwaudit report'." % host)
+    # reflect the analyzed tree in state.note so the run lands in its
+    # own logs/fwaudit.log (the report touches nothing else)
+    state.host_dir = host
+    write_report(Report(host), state.note)
+    return 0
+
+
 def _description(name: str) -> str:
     return STEPS[name].description
 
@@ -266,6 +297,14 @@ def build_parser() -> argparse.ArgumentParser:
                       metavar="STEP",
                       help="step to skip (default: the pending step)")
     skip.set_defaults(func=cmd_skip)
+
+    report = sub.add_parser("report", parents=[root_anywhere],
+                            help="write fwaudit-results.md for an audit directory")
+    report.add_argument("path", nargs="?", default=None,
+                        metavar="DIR",
+                        help="audit directory to analyze (default: this "
+                             "machine's audit under the output root)")
+    report.set_defaults(func=cmd_report)
 
     return parser
 

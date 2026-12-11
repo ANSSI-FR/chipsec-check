@@ -16,6 +16,7 @@ from pathlib import Path
 
 from fw_audit import __version__ as fw_audit_version
 from fw_audit import registry
+from fw_audit import report as report_mod
 from fw_audit.cli import main as cli_main
 from fw_audit.state import State
 from fw_audit.dmi import DmiInfo
@@ -346,6 +347,11 @@ def _pop_env(name, old):
         os.environ.pop(name, None)
     else:
         os.environ[name] = old
+
+
+def _pop_section(name):
+    """Drop a test-only report section from the shared registry."""
+    report_mod.SECTIONS.pop(name, None)
 
 
 def _rm(*paths):
@@ -1869,6 +1875,143 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(self.read_file("bios/dbx-fill.txt"),
                          "".join("%d success\n" % n for n in (3, 7, 15, 31,
                                                               63, 127)))
+
+
+class ReportTest(FwauditTestCase):
+    """fwaudit report: one-shot analysis written as fwaudit-results.md.
+
+    Unlike steps, sections never run incrementally: the report regenerates
+    the whole markdown document every time, and touches nothing else (no
+    state/, no done markers)."""
+
+    def _md(self):
+        return self.read_file("fwaudit-results.md")
+
+    def test_report_default_machine_writes_markdown(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["report"], self._root)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "fwaudit-results.md")))
+        self.assertIn("report: init: INFO", err)
+        self.assertIn("report written", err)
+        md = self._md()
+        self.assertIn("# fwaudit report", md)
+        self.assertIn("## Summary", md)
+        # grouped summary, init under SUCCESS
+        self.assertIn("**INFO** (1): init", md)
+        self.assertIn("**FAIL** (0)", md)
+        # the init section: identity from state/manifest.json
+        self.assertIn("## init — INFO", md)
+        self.assertIn("**LENOVO 20UGS45F00**", md)
+        self.assertIn("ThinkPad X13 Gen 1", md)     # system version
+        self.assertIn("R1CET85W(1.54)", md)         # bios version
+        self.assertIn("Intel", md)                  # CPU family
+        self.assertIn("Audit directory", md)
+        # one-shot: no progress bookkeeping touched
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "report")))
+        # running it again regenerates the document (no incremental state);
+        # only the generated-timestamp line can differ between runs
+        rc, out, err = run_cli(["report"], self._root)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("**LENOVO 20UGS45F00**", self._md())
+
+    def test_report_explicit_directory(self):
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["report", self.host_dir()], self._root)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("# fwaudit report", self._md())
+
+    def test_report_before_init_fails(self):
+        rc, out, err = run_cli(["report"], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("no audit for this machine", err)
+
+    def test_report_on_missing_directory_fails(self):
+        rc, out, err = run_cli(["report", "/nonexistent/fwaudit-audit"],
+                               self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("not an initialized fwaudit audit", err)
+
+    def test_report_on_non_audit_directory_fails(self):
+        other = tempfile.mkdtemp(prefix="fwaudit-not-an-audit-")
+        self.addCleanup(shutil.rmtree, other)
+        rc, out, err = run_cli(["report", other], self._root)
+        self.assertEqual(rc, 1)
+        self.assertIn("state/manifest.json", err)
+
+    def test_summary_groups_sections_by_status(self):
+        # render_report is the pure core of the summary; feed it synthetic
+        # results covering every status to lock the grouping order (worst
+        # first) without registering extra sections.
+        run_cli(["init"], self._root)
+        rep = report_mod.Report(Path(self.host_dir()))
+        md = report_mod.render_report(rep, [
+            ("init", "SUCCESS", ["machine identity"]),
+            ("check-dbx-max-size", "WARN", ["small max size"]),
+            ("collect-fwts", "FAIL", ["fwts failed"]),
+            ("check-iommu", "INFO", ["iommu available"]),
+        ])
+        self.assertIn("**FAIL** (1): collect-fwts", md)
+        self.assertIn("**WARN** (1): check-dbx-max-size", md)
+        self.assertIn("**SUCCESS** (1): init", md)
+        self.assertIn("**INFO** (1): check-iommu", md)
+        # worst-first: FAIL comes before WARN/SUCCESS/INFO
+        self.assertLess(md.index("**FAIL**"), md.index("**WARN**"))
+        self.assertLess(md.index("**WARN**"), md.index("**SUCCESS**"))
+        self.assertLess(md.index("**SUCCESS**"), md.index("**INFO**"))
+
+    def test_broken_section_fails_that_section_not_the_report(self):
+        # a throwing section is rendered as a FAIL block; the one-shot report
+        # still completes and every other section keeps its status
+        def boom(rep):
+            raise RuntimeError("synthetic boom")
+
+        report_mod.SECTIONS["boom"] = report_mod.Section(
+            name="boom", func=boom, description="broken on purpose")
+        self.addCleanup(_pop_section, "boom")
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["report"], self._root)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("report: boom: FAIL", err)
+        md = self._md()
+        self.assertIn("**FAIL** (1): boom", md)
+        self.assertIn("**INFO** (1): init", md)
+        self.assertIn("## boom — FAIL", md)
+        self.assertIn("RuntimeError: synthetic boom", md)
+
+    def test_section_unknown_status_fails_that_section(self):
+        def weird(rep):
+            return "MAYBE", ["?"]
+
+        report_mod.SECTIONS["weird"] = report_mod.Section(
+            name="weird", func=weird, description="bad status")
+        self.addCleanup(_pop_section, "weird")
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["report"], self._root)
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## weird — FAIL", md)
+        self.assertIn("unknown section status", md)
+
+    def test_report_shows_generator_and_audit_fwaudit_versions(self):
+        # the header version is the fwaudit that generated the report; the
+        # init section shows the version that ran the audit (manifest) — and
+        # the two need not be equal, e.g. a report made later by a newer
+        # fwaudit for an older audit.
+        run_cli(["init"], self._root)
+        path = os.path.join(self.host_dir(), "state", "manifest.json")
+        with open(path) as fh:
+            data = json.load(fh)
+        data["fwaudit"] = "9.9.9"                     # what "ran the audit"
+        with open(path, "w") as fh:
+            json.dump(data, fh, indent=2)
+        rc, out, err = run_cli(["report"], self._root)
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("by fwaudit %s." % fw_audit_version, md)
+        self.assertIn("| fwaudit (audit run) | 9.9.9 |", md)
 
 
 class FactoryKeysTest(FwauditTestCase):

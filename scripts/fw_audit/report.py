@@ -1,0 +1,196 @@
+"""Report registry and one-shot writer ('fwaudit report').
+
+A report section is a plain function ``func(report) -> (status, body)``
+registered via ``@register`` — the same pattern as steps, but sections are
+**never** run incrementally: ``fwaudit report`` analyzes one directory and
+runs every section once (registration order, ``init`` first), then renders
+a single ``fwaudit-results.md`` at the root of that directory.
+
+Each section returns one of ``INFO``/``SUCCESS``/``WARN``/``FAIL`` plus a
+markdown body (a ``str`` or a list of lines).  A summary grouping every
+section by status sits at the top of the report, right after the title.
+A section that raises is rendered as a FAIL block with the error text —
+one broken section never kills the report.
+
+Sections read the audit tree through the read-only :class:`Report` view:
+the ``state/manifest.json`` identity and any collected file below the
+directory.  Add a section by dropping a module into ``fw_audit/sections/``
+that imports ``register`` and decorates its function.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple, Union
+
+from . import __version__
+from .state import AuditError, _timestamp
+
+#: Section outcomes, most pressing first (the summary groups by this order).
+SUCCESS = "SUCCESS"
+WARN = "WARN"
+FAIL = "FAIL"
+INFO = "INFO"
+STATUSES = (SUCCESS, WARN, FAIL, INFO)
+STATUS_ORDER = (FAIL, WARN, SUCCESS, INFO)
+
+SECTIONS: Dict[str, "Section"] = {}
+
+#: A section body: markdown text, possibly several lines.
+SectionBody = Union[str, List[str], None]
+
+
+@dataclass
+class Section:
+    name: str
+    func: Callable[["Report"], Tuple[str, SectionBody]]
+    description: str = ""
+    #: always the report header, whatever the registration order.
+    first: bool = False
+
+
+def register(*, description: str = "", first: bool = False) -> Callable:
+    """Register a report section; the section name is the dashed function name."""
+
+    def deco(func: Callable[["Report"], Tuple[str, SectionBody]]
+             ) -> Callable[["Report"], Tuple[str, SectionBody]]:
+        name = func.__name__.replace("_", "-")
+        if name in SECTIONS:
+            raise ValueError("duplicate section %r" % name)
+        SECTIONS[name] = Section(name=name, func=func, description=description,
+                                 first=first)
+        return func
+
+    return deco
+
+
+def ordered_sections() -> List[Section]:
+    """All sections: ``first`` ones first, then registration order."""
+    return sorted(SECTIONS.values(), key=lambda s: not s.first)
+
+
+class Report:
+    """Read-only view of one audit directory for the sections.
+
+    ``host_dir`` is the root of the analyzed audit (the directory the
+    report is written into); the manifest it must contain is loaded here so
+    a bogus directory fails loudly before any section runs.
+    """
+
+    def __init__(self, host_dir: Path):
+        self.host_dir = Path(host_dir)
+        manifest_path = self.host_dir / "state" / "manifest.json"
+        try:
+            self.manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise AuditError(
+                "cannot read the audit manifest %s: %s" % (manifest_path, exc)
+            ) from exc
+
+    def path(self, *rel: str) -> Path:
+        """An artifact's path relative to the analyzed directory."""
+        return self.host_dir.joinpath(*rel)
+
+    def read(self, *rel: str) -> Optional[str]:
+        """An artifact's text, or ``None`` when absent/not a readable file."""
+        try:
+            return self.path(*rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+
+
+# -- running and rendering ----------------------------------------------------
+
+def _as_lines(body: SectionBody) -> List[str]:
+    if body is None:
+        return []
+    if isinstance(body, str):
+        return body.splitlines()
+    return list(body)
+
+
+def run_sections(report: Report,
+                 note: Optional[Callable[[str], None]] = None
+                 ) -> List[Tuple[str, str, List[str]]]:
+    """Run every section once; returns ``(name, status, body_lines)``.
+
+    The runner is deliberately exception-proof: a section that raises (or
+    returns an unknown status) becomes a FAIL block carrying the error, so
+    the one-shot report is always produced.
+    """
+    results: List[Tuple[str, str, List[str]]] = []
+    for sec in ordered_sections():
+        try:
+            status, body = sec.func(report)
+            status = str(status).upper()
+            if status not in STATUSES:
+                raise ValueError(
+                    "unknown section status %r; use one of %s"
+                    % (status, ", ".join(STATUSES))
+                )
+            lines = _as_lines(body)
+        except Exception as exc:  # a broken section must not break the report
+            status = FAIL
+            lines = ["the section raised: %s: %s"
+                     % (type(exc).__name__, exc)]
+        results.append((sec.name, status, lines))
+        if note is not None:
+            note("[fwaudit] report: %s: %s" % (sec.name, status))
+    return results
+
+
+def render_report(report: Report,
+                  results: List[Tuple[str, str, List[str]]]) -> str:
+    """The full ``fwaudit-results.md`` document for ``results``."""
+    grouped: Dict[str, List[str]] = {status: [] for status in STATUSES}
+    for name, status, _body in results:
+        grouped[status].append(name)
+
+    out: List[str] = [
+        "# fwaudit report",
+        "",
+        "Analysis of the fwaudit audit in `%s`, generated %s by "
+        "fwaudit %s." % (report.host_dir, _timestamp(), __version__),
+        "",
+        "## Summary",
+        "",
+    ]
+    for status in STATUS_ORDER:
+        names = grouped[status]
+        out.append("**%s** (%d)%s" % (
+            status, len(names),
+            ": " + ", ".join(names) if names else ""))
+        out.append("")
+    for name, status, body in results:
+        out.append("---")
+        out.append("")
+        out.append("## %s — %s" % (name, status))
+        desc = SECTIONS.get(name)
+        if desc is not None and desc.description:
+            out.append("")
+            out.append("*%s.*" % desc.description)
+        if body:
+            out.append("")
+            out.extend(body)
+        out.append("")
+    return "\n".join(out) + "\n"
+
+
+def write_report(report: Report,
+                 note: Optional[Callable[[str], None]] = None) -> Path:
+    """Run all sections and write ``fwaudit-results.md`` in ``report.host_dir``.
+
+    The file is replaced atomically (``*.tmp`` then rename), so a failed
+    render never truncates a previous report.
+    """
+    results = run_sections(report, note)
+    md = render_report(report, results)
+    out = report.host_dir / "fwaudit-results.md"
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_text(md, encoding="utf-8")
+    tmp.replace(out)
+    if note is not None:
+        note("[fwaudit] report written to %s" % out)
+    return out

@@ -46,7 +46,7 @@ record design notes as steps get added.
   runnable only between prepare and its reboot (see "The custom-keys
   switch") — and `collect-fwts`, the slow Firmware Test Suite run just
   before the pivot, under the factory keys (as in dump_system).
-- CLI: `fwaudit init | status | next | run [STEP] | skip [STEP]`.
+- CLI: `fwaudit init | status | next | run [STEP] | skip [STEP] | report [DIR]` (see "The fwaudit report" below).
 - Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
   defaulting to `/srv`.
 - Machine identity sampled from the kernel DMI tree (`/sys/class/dmi/id`);
@@ -675,6 +675,7 @@ scripts/
     dmi.py          DmiInfo, read_dmi, slug
     state.py        State, root/dir resolution, manifest, logs, run_cmd
     registry.py     Step, STEPS, register, run_step/run_pending/pending_step
+    report.py       Report, SECTIONS, register, one-shot write_report
     versions.py     log_version: per-tool version snapshots (logs/versions/)
     steps/
       __init__.py   imports step modules in run order (registers them)
@@ -694,6 +695,7 @@ scripts/
       prepare_custom_keys_switch.py  mokutil --reset + reboot guide
       rollback_custom_keys_switch.py  cancel a pending MOK reset (manual)
       finish_custom_keys_switch.py  verify Setup Mode/MOK, install systemd-boot
+      check_secure_boot.py  verify Secure Boot enforcing after the pivot
       check_no_shim.py  verify shim-free boot; record bootctl status
       collect_custom_keys.py  post-switch key dump (custom_keys/)
       restore_shim.py  put the shim back from BOOTX64.EFI.back
@@ -704,6 +706,9 @@ scripts/
       _factory_keys.py  shared factory-keys names/paths (collect+restore pair)
       _system_logs.py  shared before/after logic (not a step)
       collect_system_logs_after.py  audit-end snapshot + journal window
+    sections/
+      __init__.py   imports section modules (registers them)
+      init.py       report header: machine identity (state/manifest.json)
   tests/
     test_fwaudit.py       CLI + state machine (fake dmidecode on PATH)
     test_fwaudit_dmi.py   slug / DmiInfo / read_dmi
@@ -715,7 +720,70 @@ The package name `fw_audit` differs from the tool name `fwaudit` so the
 can coexist with a directory called `fw_audit/` — same pattern as
 `fwsetup` → `uefi_policy`.
 
-## 7. Open decisions / notes
+## 7. The fwaudit report
+
+`fwaudit report [DIR]` analyzes an audit directory — by default the current
+machine's, under the output root — and writes `fwaudit-results.md` at the
+root of that directory.  The analyzed directory must be an initialized audit
+(it has to contain `state/manifest.json`, whose identity the report header
+presents); anything else is an error with that explained.
+
+The report is **one-shot**: unlike steps there is no incremental state — no
+`state/done/*` markers, no `state/current`, no `--force`.  Every run
+regenerates the whole markdown document (atomically via `*.tmp` rename)
+from the audit data.  The run is read-only for the audit tree: sections
+reach the files through the `Report` view (`host_dir`, `manifest`,
+`path(...)`/`read(...)`), and the only writes are the report file itself
+and the run's lines in the audit's `logs/fwaudit.log` (via the usual
+`state.note`).
+
+A report section is a plain function `func(report) -> (status, body)`,
+registered by dropping a module into `fw_audit/sections/` that imports
+`register` from `fw_audit.report` — the same pattern as a step module.
+Sections return one of `INFO`/`SUCCESS`/`WARN`/`FAIL` and a markdown `body`
+(a `str` or a list of lines).  The summary groups every section by status
+at the top of the document, most pressing first (FAIL, WARN, SUCCESS, INFO).
+`init` is `first=True`: the report header with the machine identity
+(`state/manifest.json`: DMI fields, CPU family, audit created/updated
+stamps, fwaudit version).  A broken section — one that raises, or returns
+an unknown status — is rendered as a FAIL block with the error text and
+never aborts the rest of the report.
+
+Layout (what a minimal report looks like):
+
+```
+# fwaudit report
+
+Analysis of the fwaudit audit in `<dir>`, generated <ts> by fwaudit <v>.
+
+## Summary
+
+**FAIL** (0)
+
+**WARN** (0)
+
+**SUCCESS** (0)
+
+**INFO** (1): init
+
+---
+## init — INFO
+
+*machine identity and audit context.*
+
+**LENOVO 20UGS45F00**
+
+| identity | value |
+|---|---|
+| System version | ThinkPad X13 Gen 1 |
+| ... |
+```
+
+Sections to come (each a module in `fw_audit/sections/`): HSI ≥ 3 with the
+failed tests when below, IOMMU enabled, maximum dbx write size, fwsetup
+results, …
+
+## 8. Open decisions / notes
 
 1. **Tooling**: subprocess access goes through `State.run_cmd`, which appends
    to the step log and can tee into a data file (`to_file=`) — dmidecode text
@@ -738,14 +806,13 @@ can coexist with a directory called `fw_audit/` — same pattern as
 5. **Root split per vendor**: `--root` selects the *top* of the tree; when
    collecting on several machines of different vendors a shared root carries
    all of them, keyed by their identity — same as the dump scripts.
-6. **Analysis/error reporting** per step is the next milestone: steps should
-   return structured results (not just rc) so `status` and a future `report`
-   command can surface violations; placeholder in `Step` for a `result`
-   field.
+6. **Analysis/error reporting**: the `report` command (section 7) analyzes
+   the collected files directly, so steps still only return an exit code;
+   the `Step.result` placeholder remains unused.
 7. **Removed-for-now APIs**: `DmiInfo.from_dict` (manifest → `DmiInfo`) and
-   `Step.requires` are gone until a consumer exists.  A future `report`
-   command that loads `state/manifest.json` back into a `DmiInfo` is the
-   natural place to re-add `from_dict`.
+   `Step.requires` are gone until a consumer exists.  The report reads the
+   manifest's `dmi` dict straight in `sections/init.py`, so `DmiInfo.from_dict`
+   is still not needed.
 8. **Journald storage**: the multi-boot audit window relies on a persistent
    journal (default for disk installs).  Not yet handled: detecting a
    volatile journal and telling the operator the intermediate boots were

@@ -120,6 +120,9 @@ fwaudit next|run --auto-reboot[=SECONDS]
                           # cancel with 'systemctl reboot --when=cancel'
 fwaudit skip [STEP]       # add STEP (default: the pending one) to the skip
                           # list; the chain bypasses it until run explicitly
+fwaudit report [DIR]      # analyze an audit directory (default: this
+                          # machine's, under the output root) and write
+                          # fwaudit-results.md at its root
 ```
 
 The output root defaults to `/srv` and can be overridden with the
@@ -186,6 +189,7 @@ collected *dumps* still come from dmidecode. With:
     skip                    # steps bypassed by the chain ('fwaudit skip')
     done/<step>             # completion markers
     system-logs.json        # audit-start timestamp (brackets the journal window)
+  fwaudit-results.md        # fwaudit report: analyzed summary (regenerated whole)
 ```
 
 Each step is a registered function; adding one is to drop a module into
@@ -209,6 +213,23 @@ file + a `tree-sha256`) as `logs/versions/fwhunt_rules.txt` before scanning, so
 a later rules upgrade that changes a scan is detectable.
 The terminal is deliberately quiet: one status line per step on stderr, all of
 it mirrored (timestamped) to `logs/fwaudit.log`.
+
+### The report (`fwaudit report [DIR]`)
+
+One-shot analysis of an audit directory (the current machine's by default),
+written as `fwaudit-results.md` at the root of that directory.  Unlike steps
+it keeps no incremental state: every run regenerates the whole document from
+the audit data and touches nothing but the report file (and the run's lines
+in `logs/fwaudit.log`).  The document starts with a summary grouping every
+report **section** by status (`INFO`/`SUCCESS`/`WARN`/`FAIL`); the `init`
+section is the header with the machine identity from `state/manifest.json`.
+Two fwaudit versions are shown: ``__version__`` in the document header is
+the fwaudit that *generated the report*; the ``init`` section shows the
+version recorded in the manifest when the audit ran (they can differ, e.g.
+regenerating an older audit's report with a newer fwaudit).
+Each section is a module in `fw_audit/sections/` decorated with
+`@register` — the same pattern as steps, e.g. an upcoming `dbx` section that
+reads `bios/dbx-fill.txt` and flags the largest accepted size.
 
 Must be run as root — `dmidecode` reads `/dev/mem` for the dumps, and the
 identity's `product_uuid` (`/sys/class/dmi/id/product_uuid`) is root-only
