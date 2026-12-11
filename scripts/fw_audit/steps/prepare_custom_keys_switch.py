@@ -8,7 +8,8 @@ root's password from ``/etc/shadow``, which is the password MokManager asks
 for when confirming the erasure — there is no interactive prompt to answer
 here.)
 
-This step makes the request and prints the operator-facing sequence for the
+This step makes the request and arms the next boot (firmware setup +
+one-second boot menu), then prints the operator-facing sequence for the
 reboot that follows.  Once back in the OS — with the MOK list reduced to
 the shim's built-in certificate — ``finish-custom-keys-switch`` verifies
 Setup Mode and the empty MOK, installs systemd-boot in the shim's place,
@@ -32,10 +33,12 @@ STEP = "prepare-custom-keys-switch"
 GUIDE = """\
 Only the shim can erase the MOK list; the reset you just queued with
 mokutil --reset --root-pw is picked up at the next boot, before the OS
-starts:
+starts.  The next boot is already configured — the firmware setup request
+(bootctl reboot-to-firmware) with the boot menu shown for one second
+(bootctl set-timeout-oneshot 1) — so rebooting is all you need to do:
 
-  [1] reboot into the firmware and enter Setup Mode:
-        systemctl reboot --firmware-setup
+  [1] reboot:
+        systemctl reboot
 
   [2] when the shim's MokManager proposes erasing the enrolled MOK keys,
       accept it, entering the password:
@@ -56,6 +59,16 @@ def prepare_custom_keys_switch(state: State) -> int:
                    "will not erase the MOK list. Fix and re-run 'fwaudit "
                    "next'." % (STEP, rc))
         return rc
+    # Arm the next boot so the operator only has to reboot: enter the
+    # firmware setup (MokManager proposes the MOK erasure) with the boot
+    # menu shown for one second.
+    for cmd in (["bootctl", "set-timeout-oneshot", "1"],
+                ["bootctl", "reboot-to-firmware", "true"]):
+        rc = state.run_cmd(STEP, cmd)
+        if rc != 0:
+            state.note("[fwaudit] %s: %s failed (rc=%d); fix and re-run "
+                       "'fwaudit next'." % (STEP, " ".join(cmd), rc))
+            return rc
     for ln in GUIDE.splitlines():
         state.note("[fwaudit] %s: %s" % (STEP, ln))
     return 0

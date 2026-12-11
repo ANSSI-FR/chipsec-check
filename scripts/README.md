@@ -71,11 +71,13 @@ event-log-replayed PCRs against the live TPM), `collect-chipsec`
 Intel `spi dump`, AMD 16/64 MB physical-memory reads), `analyze-firmware`
 (FwHunt scans of those images), `collect-fwts` (manual: the Firmware Test
 Suite batch tests into `bios/fwts.txt.log`), then the custom-keys pivot —
-`prepare-custom-keys-switch` (**reboot**: into the firmware setup, accept
-the shim's MOK erasure in MokManager — password `root` — and boot back
-without enrolling), `finish-custom-keys-switch` (**reboot**: verify Setup
-Mode + cleared MOK, install systemd-boot, reboot normally and enroll the
-custom keys from its menu), `check-secure-boot` (`SecureBoot`/`SetupMode`
+`prepare-custom-keys-switch` (**reboot**: queues the MOK erasure and arms
+the boot — `bootctl reboot-to-firmware` + one-second menu — accept the
+shim's MOK erasure in MokManager, password `root`, and boot back without
+enrolling), `finish-custom-keys-switch` (**reboot**: verify Setup
+Mode + cleared MOK, install systemd-boot, arm the auto-enrollment boot —
+`bootctl set-oneshot secure-boot-keys-auto` + one-second menu — and reboot
+normally), `check-secure-boot` (`SecureBoot`/`SetupMode`
 re-read: Secure Boot must be enforcing — still in Setup Mode, it fails
 with the enroll sequence and stops), `check-no-shim` (MOK list empty +
 `bootctl status` recorded — after Secure Boot is confirmed, so the

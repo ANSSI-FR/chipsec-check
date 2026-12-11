@@ -184,12 +184,20 @@ esac
 """
 
 FAKE_BOOTCTL = """#!/bin/sh
-if [ "$1" = "--version" ]; then
-  echo "systemd 256 (256)"
-  exit 0
-fi
-echo "Boot Loader: systemd-boot 256"
-echo "Firmware: UEFI 2.80 (American Megatrends)"
+# fake bootctl: --version probe; the custom-keys pivot's boot-arming
+# subcommands (recorded so tests can assert they ran); bootctl status
+# (default).  exit rc from $FAKE_BOOTCTL_RC.
+case "$1" in
+  --version)
+    echo "systemd 256 (256)"
+    exit 0 ;;
+  set-timeout-oneshot|reboot-to-firmware|set-oneshot)
+    echo "$1 $2" >> "${FAKE_BOOTCTL_VARSFILE:-/tmp/fwaudit-bootctl-vars}"
+    echo "bootctl: $1 $2" ;;
+  *)
+    echo "Boot Loader: systemd-boot 256"
+    echo "Firmware: UEFI 2.80 (American Megatrends)" ;;
+esac
 exit "${FAKE_BOOTCTL_RC:-0}"
 """
 
@@ -535,6 +543,20 @@ class FwauditTestCase(unittest.TestCase):
                     os.path.join(done, "check-secure-boot"))):
             self.set_secure_boot_enrolled()
             self._enrolled_after_pivot = True
+
+    def bootctl_vars(self):
+        """Point $FAKE_BOOTCTL_VARSFILE at an isolated file and return it."""
+        path = os.path.join(self._root, "bootctl-vars")
+        old = os.environ.get("FAKE_BOOTCTL_VARSFILE")
+        os.environ["FAKE_BOOTCTL_VARSFILE"] = path
+        self.addCleanup(_pop_env, "FAKE_BOOTCTL_VARSFILE", old)
+        return path
+
+    def read_bootctl_vars(self, path):
+        if not os.path.exists(path):
+            return []
+        with open(path) as fh:
+            return fh.read().splitlines()
 
     def esp(self, *rel):
         return os.path.join(self._esp, *rel)
@@ -1262,15 +1284,23 @@ class CliEndToEndTest(FwauditTestCase):
     # -- custom-keys switch (default-chain steps + the manual rollback) --------
 
     def test_prepare_custom_keys_switch(self):
+        varsfile = self.bootctl_vars()
         run_cli(["init"], self._root)
         rc, out, err = run_cli(["run", "prepare-custom-keys-switch", "--force"],
                                self._root)
         self.assertEqual(rc, 0)
-        self.assertIn("systemctl reboot --firmware-setup", err)
+        # the next boot is armed (firmware setup + one-second menu), so the
+        # operator only reboots — no --firmware-setup needed
+        self.assertNotIn("--firmware-setup", err)
+        self.assertIn("systemctl reboot", err)
         self.assertIn("password", err)
         self.assertIn("reboot required", err)          # reboot_after
+        self.assertEqual(self.read_bootctl_vars(varsfile),
+                         ["set-timeout-oneshot 1", "reboot-to-firmware true"])
         log = self.read_file("logs/steps/prepare-custom-keys-switch.log")
         self.assertIn("mokutil --reset --root-pw", log)
+        self.assertIn("bootctl set-timeout-oneshot 1", log)
+        self.assertIn("bootctl reboot-to-firmware true", log)
 
     def test_prepare_mokutil_failure_fails(self):
         os.environ["FAKE_MOKUTIL_RESET_RC"] = "5"
@@ -1282,7 +1312,21 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertFalse(os.path.exists(os.path.join(
             self.host_dir(), "state", "done", "prepare-custom-keys-switch")))
 
+    def test_prepare_bootctl_failure_fails(self):
+        # the MOK reset was queued but the boot could not be armed: fail so
+        # 'fwaudit next' retries (nothing is half-configured silently)
+        os.environ["FAKE_BOOTCTL_RC"] = "7"
+        self.addCleanup(_pop_env, "FAKE_BOOTCTL_RC", None)
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "prepare-custom-keys-switch", "--force"],
+                               self._root)
+        self.assertEqual(rc, 7)
+        self.assertIn("bootctl set-timeout-oneshot 1 failed (rc=7)", err)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "prepare-custom-keys-switch")))
+
     def test_finish_custom_keys_switch_happy(self):
+        varsfile = self.bootctl_vars()
         self.set_setup_mode()
         shim, systemd = self.loader_files()
         run_cli(["init"], self._root)
@@ -1297,7 +1341,27 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(self.read_file("bios/mok-short.txt"), "fedoraca: 4f8a1b2c\n")
         self.assertIn("systemctl reboot", err)         # the enrollment reboot
         self.assertIn("reboot required", err)          # reboot_after
+        # the next boot is armed: one-second menu + the auto-enroll entry
+        self.assertEqual(self.read_bootctl_vars(varsfile),
+                         ["set-timeout-oneshot 1",
+                          "set-oneshot secure-boot-keys-auto"])
         self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "state", "done", "finish-custom-keys-switch")))
+        self.addCleanup(os.unlink, self.esp("EFI", "BOOT", "BOOTX64.EFI.back"))
+
+    def test_finish_bootctl_arming_failure_fails(self):
+        # the switch itself succeeded (systemd-boot installed) but the boot
+        # arming failed: fail so the operator notices before rebooting
+        os.environ["FAKE_BOOTCTL_RC"] = "7"
+        self.addCleanup(_pop_env, "FAKE_BOOTCTL_RC", None)
+        self.set_setup_mode()
+        shim, systemd = self.loader_files()
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["run", "finish-custom-keys-switch", "--force"],
+                               self._root)
+        self.assertEqual(rc, 7)
+        self.assertIn("bootctl set-timeout-oneshot 1 failed (rc=7)", err)
+        self.assertFalse(os.path.exists(os.path.join(
             self.host_dir(), "state", "done", "finish-custom-keys-switch")))
         self.addCleanup(os.unlink, self.esp("EFI", "BOOT", "BOOTX64.EFI.back"))
 

@@ -14,8 +14,11 @@ Only then does it install systemd-boot where the shim stood:
 only remaining copy of the shim, so an existing ``.back`` **aborts** the
 step rather than overwrite it — and ``EFI/systemd/systemd-bootx64.efi`` is
 copied in its place, so the custom keys can be enrolled from systemd-boot's
-menu.  The step ends with the reboot command that triggers that enrollment
-(a normal reboot: *not* ``--firmware-setup``).
+menu.  The step then arms the *next* boot — a normal reboot (never
+``--firmware-setup``) with the boot menu shown for one second
+(``bootctl set-timeout-oneshot 1``) and the ``secure-boot-keys-auto``
+entry forced for that single boot (``bootctl set-oneshot``), which
+performs the key enrollment automatically.
 
 Each validation archives its evidence (the ``mokutil -l --short`` output
 goes to ``bios/mok-short.txt``).  Like its prepare counterpart this step is
@@ -30,7 +33,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import List, Sequence
+from typing import Sequence
 
 from ..registry import register
 from ..state import State
@@ -61,13 +64,15 @@ SHIM_CERT = "fedoraca"
 #: The operator-facing sequence for the enrollment reboot.
 GUIDE = """\
 The firmware is in Setup Mode and the MOK store is down to the shim's
-built-in certificate.  Enroll the custom UEFI keys from systemd-boot:
+built-in certificate.  systemd-boot is installed and the next boot is
+configured to run the secure-boot-keys-auto entry once
+(bootctl set-oneshot, boot menu shown for one second), which enrolls the
+custom UEFI keys automatically.  All you need to do is reboot:
 
   [1] reboot -- a NORMAL boot, not back into the firmware setup:
         systemctl reboot
 
-  [2] at systemd-boot's menu, enroll the custom UEFI keys, then finish
-      the switch with:
+  [2] once back in the OS, finish the switch with:
         fwaudit next
 """
 
@@ -161,6 +166,15 @@ def finish_custom_keys_switch(state: State) -> int:
 
     state.note("[fwaudit] %s: shim backed up to %s; systemd-boot installed as %s"
                % (STEP, backup, shim))
+    # Arm the enrollment boot: one-second menu, and systemd-boot's
+    # secure-boot-keys-auto entry forces itself for the next boot only.
+    for cmd in (["bootctl", "set-timeout-oneshot", "1"],
+                ["bootctl", "set-oneshot", "secure-boot-keys-auto"]):
+        rc = state.run_cmd(STEP, cmd)
+        if rc != 0:
+            state.note("[fwaudit] %s: %s failed (rc=%d); fix and re-run "
+                       "'fwaudit next'." % (STEP, " ".join(cmd), rc))
+            return rc
     for ln in GUIDE.splitlines():
         state.note("[fwaudit] %s: %s" % (STEP, ln))
     return 0

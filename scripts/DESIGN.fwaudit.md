@@ -327,10 +327,12 @@ pivot, under the factory keys.)
 
 `prepare-custom-keys-switch` queues the shim's MOK erasure
 (`mokutil --reset --root-pw` — the password MokManager asks for is root's,
-so there is no interactive prompt for the audit to answer), then prints the
-operator-facing sequence: `systemctl reboot --firmware-setup`, accept the
-MOK erasure proposed by the shim (MokManager, password `root`), and boot
-back **without** enrolling any key.
+so there is no interactive prompt for the audit to answer), then arms the
+**next boot** — `bootctl reboot-to-firmware true` (the firmware setup
+request MokManager needs) plus `bootctl set-timeout-oneshot 1` (one-second
+boot menu) — and prints the operator-facing sequence: `systemctl reboot`,
+accept the MOK erasure proposed by the shim (MokManager, password `root`),
+and boot back **without** enrolling any key.
 
 `rollback-custom-keys-switch` (manual, no reboot) cancels that pending
 erasure *before* its reboot: as long as the machine has not rebooted, the
@@ -355,9 +357,12 @@ Only then does it install systemd-boot where the shim was:
 `.back` is the only remaining copy of the shim, so an existing `.back`
 aborts the step and offers a `mv` into the audit tree rather than ever
 overwrite it) and `EFI/systemd/systemd-bootx64.efi` takes its place.  The
-step then prints the next reboot: a *normal* boot (`systemctl reboot`, not
-`--firmware-setup`) and enrollment of the custom UEFI keys from
-systemd-boot's menu.  Four further steps close the loop after that
+step then arms the **next boot** — `bootctl set-timeout-oneshot 1`
+(one-second menu) and `bootctl set-oneshot secure-boot-keys-auto` (the
+auto-enrollment entry forced for that single boot, which performs the
+key enrollment) — and prints the reboot: a *normal* boot
+(`systemctl reboot`, not `--firmware-setup`).  Four further steps close
+the loop after that
 enrollment reboot:
 
 - **check-secure-boot** verifies the firmware is actually enforcing
