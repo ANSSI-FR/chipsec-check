@@ -1,8 +1,8 @@
 """check-dbx-max-size — how big a dbx update can this firmware take?
 
 Benchmarks the dbx (Secure Boot revocation list) write path by cycling
-dbx-fill ``apply <N>`` → ``verify`` → ``restore`` for N in (4, 8, 16, 32,
-64, 128) KiB of dummy SHA-256 entries, and records one outcome line per N
+dbx-fill ``apply <N>`` → ``verify`` → ``restore`` for N in (3, 7, 15, 31,
+63, 127) KiB of dummy SHA-256 entries, and records one outcome line per N
 in ``bios/dbx-fill.txt``:
 
     <N> <success|fail apply|fail verify>
@@ -23,6 +23,11 @@ firmware dbx is untouched, so ``restore`` is a no-op (it only writes when the
 dbx differs from the recorded original): an empty signed dbx write aimed at a
 *missing* variable returns EFI_DEVICE_ERROR/EIO on OVMF.
 
+The step sleeps one second after each ``restore`` before the next ``apply``:
+two authenticated writes landing on the same efivarfs timestamp tick carry
+identical timestamps and the second is rejected as a replay.  (Tests zero
+the wait via ``$FWAUDIT_DBX_SETTLE``.)
+
 dbx-fill signs the writes with the KEK pair ``/efi/mkosi.key``/``.crt``
 (exported as ``$KEY``/``$CRT`` for the step's subprocesses; override for
 tests/odd setups with ``$FWAUDIT_DBX_KEY``/``$FWAUDIT_DBX_CRT``).  These
@@ -34,14 +39,23 @@ are unsigned and no keys are consulted.
 from __future__ import annotations
 
 import os
+import time
 
 from ..registry import register
 from ..state import State
 
 STEP = "check-dbx-max-size"
 
-#: The benchmarked sizes, in KiB of dummy ESL payload (power-of-two ramp).
-SIZES = (4, 8, 16, 32, 64, 128)
+#: The benchmarked sizes, in KiB of dummy ESL payload: one below each
+#: power of two (3, 7, 15, 31, 63, 127).  The ESL signature-list header
+#: counts against each N, so a round number would be an unrealistic upper
+#: bound on the payload.
+SIZES = (3, 7, 15, 31, 63, 127)
+
+#: Settle time (s) between a ``restore`` and the following ``apply``, so two
+#: authenticated writes never share an efivarfs timestamp tick (equal
+#: timestamps are rejected as a replay).  Tests set $FWAUDIT_DBX_SETTLE=0.
+FWAUDIT_DBX_SETTLE = "FWAUDIT_DBX_SETTLE"
 
 #: The signing key pair the audit boots with (KEK; PK pair also valid).
 DEFAULT_KEY = "/efi/mkosi.key"
@@ -80,6 +94,9 @@ def check_dbx_max_size(state: State) -> int:
                            "stops here; fix and re-run 'fwaudit next'"
                            % (STEP, rc, n))
                 return rc
+            # settle: a fast restore→apply pair would sign two writes with
+            # the same timestamp, which the firmware rejects as a replay
+            time.sleep(float(os.environ.get(FWAUDIT_DBX_SETTLE, "1")))
             # a line only ever records a fully clean cycle (restore included)
             with result.open("a") as fh:
                 fh.write("%d %s\n" % (n, status))

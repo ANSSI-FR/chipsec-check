@@ -84,7 +84,7 @@ with the enroll sequence and stops), `check-no-shim` (MOK list empty +
 boot-manager record captures a fully ready pivot), `collect-custom-keys`
 (the enrolled key databases),
 `check-dbx-max-size` (dbx update benchmark: `dbx-fill apply/verify/restore`
-for 4–128 KiB, signed with the pivot-enrolled `/efi/mkosi.key`/`.crt`),
+for 3–127 KiB, signed with the pivot-enrolled `/efi/mkosi.key`/`.crt`),
 `restore-shim` (put the original shim back from `BOOTX64.EFI.back`), then
 `restore-factory-keys` (sign and write the keys
 `collect-factory-keys` archived — `dbx`, `db`, `KEK`, `PK` bottom-up —
@@ -239,8 +239,8 @@ mode, export `KEY` and `CRT` (a KEK or PK pair) to sign the update; in setup
 mode the write is unsigned (the firmware does not verify). Runtime deps:
 `efitools` and `e2fsprogs`.
 
-The `fwaudit` step `check-dbx-max-size` drives this same cycle for 4, 8, 16,
-32, 64 and 128 KiB and supplies the audit's signing pair
+The `fwaudit` step `check-dbx-max-size` drives this same cycle for 3, 7, 15,
+31, 63 and 127 KiB and supplies the audit's signing pair
 `/efi/mkosi.key`/`/efi/mkosi.crt` (exported as `$KEY`/`$CRT` automatically).
 It runs after the custom-keys pivot, whose enrolled keys are that pair.
 

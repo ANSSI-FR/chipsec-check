@@ -33,7 +33,7 @@ record design notes as steps get added.
   shim-free boot; `bootctl status` recorded against the now-verified
   pivot), `collect-custom-keys` (archive the newly enrolled keys) — then
   `check-dbx-max-size` (dbx update
-  benchmark: dbx-fill apply/verify/restore for 4–128 KiB, signed with the
+  benchmark: dbx-fill apply/verify/restore for 3–127 KiB, signed with the
   pivot-enrolled `/efi/mkosi.{key,crt}`), `restore-shim` (put the shim
   back — after the benchmark, which signs with the custom KEK — and before
   the keys are replaced, so the machine always has a bootable path), then
@@ -390,7 +390,7 @@ enrollment reboot:
 
 `check-dbx-max-size` finds the largest dbx (Secure Boot revocation list)
 update this firmware accepts.  It cycles dbx-fill `apply <N>` → `verify` →
-`restore` for N in (4, 8, 16, 32, 64, 128) KiB of dummy SHA-256 entries,
+`restore` for N in (3, 7, 15, 31, 63, 127) KiB of dummy SHA-256 entries,
 recording one line per N in `bios/dbx-fill.txt` (`<N> <success|fail apply|
 fail verify>`).
 
@@ -406,6 +406,10 @@ fail verify>`).
   exit code): the dbx is left in a state that cannot be trusted and the
   loop cannot continue.  The result file stops at the last clean N, and
   the step log shows where it stopped.
+- A one-second settle follows every `restore` before the next `apply`
+  cycle: two authenticated writes landing on the same efivarfs timestamp
+  tick carry identical timestamps and the second is rejected as a
+  replay.  (Tests bypass the wait with `$FWAUDIT_DBX_SETTLE=0`.)
 - The writes are signed with the audit's KEK pair `/efi/mkosi.key`/`.crt`
   (exported as `$KEY`/`$CRT` for the subprocesses; `$FWAUDIT_DBX_KEY`/
   `$FWAUDIT_DBX_CRT` override) — the custom keys the pivot enrolled, which
@@ -910,7 +914,7 @@ can coexist with a directory called `fw_audit/` — same pattern as
     key set; systemd-boot only under the custom ones).
 26. **check-dbx-max-size** (default chain, after the custom-keys pivot):
     cycles dbx-fill
-    `apply <N>`/`verify`/`restore` for N in (4, 8, 16, 32, 64, 128) and
+    `apply <N>`/`verify`/`restore` for N in (3, 7, 15, 31, 63, 127) and
     writes one line per N to `bios/dbx-fill.txt` (`<N> <success|fail
     apply|fail verify>`), signing dbx writes with `/efi/mkosi.{key,crt}`
     (`$KEY`/`$CRT`; `$FWAUDIT_DBX_KEY`/`$FWAUDIT_DBX_CRT` override) — the

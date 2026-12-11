@@ -498,6 +498,11 @@ class FwauditTestCase(unittest.TestCase):
     def setUp(self):
         self._root = tempfile.mkdtemp(prefix="fwaudit-root-")
         self.addCleanup(shutil.rmtree, self._root)
+        # check-dbx-max-size sleeps one second after each restore to keep
+        # signed writes off the same timestamp tick; tests zero the wait
+        old_settle = os.environ.get("FWAUDIT_DBX_SETTLE")
+        os.environ["FWAUDIT_DBX_SETTLE"] = "0"
+        self.addCleanup(_pop_env, "FWAUDIT_DBX_SETTLE", old_settle)
 
     # -- helpers --------------------------------------------------------------
 
@@ -1750,51 +1755,51 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertEqual(rc, 0)
         # one outcome line per benchmarked size, all success by default
         self.assertEqual(self.read_file("bios/dbx-fill.txt"),
-                         "".join("%d success\n" % n for n in (4, 8, 16, 32,
-                                                              64, 128)))
+                         "".join("%d success\n" % n for n in (3, 7, 15, 31,
+                                                              63, 127)))
         log = self.read_file("logs/steps/check-dbx-max-size.log")
-        self.assertIn("$ dbx-fill apply 128", log)   # the largest cycle ran
+        self.assertIn("$ dbx-fill apply 127", log)   # the largest cycle ran
         self.assertIn("$ dbx-fill restore", log)
         self.assertTrue(os.path.exists(os.path.join(
             self.host_dir(), "state", "done", "check-dbx-max-size")))
 
     def test_dbx_fill_apply_failure_recorded(self):
-        os.environ["FAKE_DBX_APPLY_FAIL"] = "16"
+        os.environ["FAKE_DBX_APPLY_FAIL"] = "15"
         self.addCleanup(_pop_env, "FAKE_DBX_APPLY_FAIL", None)
         run_cli(["init"], self._root)
         rc, out, err = run_cli(["run", "check-dbx-max-size", "--force"],
                                self._root)
         self.assertEqual(rc, 0)             # apply failure is not fatal
-        self.assertIn("N=16 KiB: fail apply", err)
+        self.assertIn("N=15 KiB: fail apply", err)
         self.assertEqual(self.read_file("bios/dbx-fill.txt"),
-                         "".join("%d %s\n" % (n, "fail apply" if n == 16
+                         "".join("%d %s\n" % (n, "fail apply" if n == 15
                                               else "success")
-                                 for n in (4, 8, 16, 32, 64, 128)))
+                                 for n in (3, 7, 15, 31, 63, 127)))
 
     def test_dbx_fill_verify_failure_recorded(self):
-        os.environ["FAKE_DBX_VERIFY_FAIL"] = "32"
+        os.environ["FAKE_DBX_VERIFY_FAIL"] = "31"
         self.addCleanup(_pop_env, "FAKE_DBX_VERIFY_FAIL", None)
         run_cli(["init"], self._root)
         rc, out, err = run_cli(["run", "check-dbx-max-size", "--force"],
                                self._root)
         self.assertEqual(rc, 0)             # verify failure is not fatal
-        self.assertIn("N=32 KiB: fail verify", err)
+        self.assertIn("N=31 KiB: fail verify", err)
         self.assertEqual(self.read_file("bios/dbx-fill.txt"),
-                         "".join("%d %s\n" % (n, "fail verify" if n == 32
+                         "".join("%d %s\n" % (n, "fail verify" if n == 31
                                               else "success")
-                                 for n in (4, 8, 16, 32, 64, 128)))
+                                 for n in (3, 7, 15, 31, 63, 127)))
 
     def test_dbx_fill_restore_failure_fails_step(self):
-        os.environ["FAKE_DBX_RESTORE_FAIL"] = "64"
+        os.environ["FAKE_DBX_RESTORE_FAIL"] = "63"
         self.addCleanup(_pop_env, "FAKE_DBX_RESTORE_FAIL", None)
         run_cli(["init"], self._root)
         rc, out, err = run_cli(["run", "check-dbx-max-size", "--force"],
                                self._root)
         self.assertEqual(rc, 5)             # the restore exit code
         self.assertIn("dbx restore FAILED", err)
-        # the file stops at the last clean cycle: 64 has no line, 128 never ran
+        # the file stops at the last clean cycle: 63 has no line, 127 never ran
         self.assertEqual(self.read_file("bios/dbx-fill.txt"),
-                         "".join("%d success\n" % n for n in (4, 8, 16, 32)))
+                         "".join("%d success\n" % n for n in (3, 7, 15, 31)))
         self.assertFalse(os.path.exists(os.path.join(
             self.host_dir(), "state", "done", "check-dbx-max-size")))
 
@@ -1807,8 +1812,8 @@ class CliEndToEndTest(FwauditTestCase):
                                self._root)
         self.assertEqual(rc, 0)
         self.assertEqual(self.read_file("bios/dbx-fill.txt"),
-                         "".join("%d success\n" % n for n in (4, 8, 16, 32,
-                                                              64, 128)))
+                         "".join("%d success\n" % n for n in (3, 7, 15, 31,
+                                                              63, 127)))
 
 
 class FactoryKeysTest(FwauditTestCase):
