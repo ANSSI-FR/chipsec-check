@@ -31,22 +31,28 @@ STEP = "prepare-custom-keys-switch"
 
 #: The operator-facing sequence for the reboot (first command copy-pastable).
 GUIDE = """\
-Only the shim can erase the MOK list; the reset you just queued with
-mokutil --reset --root-pw is picked up at the next boot, before the OS
-starts.  The next boot is already configured — the firmware setup request
-(bootctl reboot-to-firmware) with the boot menu shown for one second
-(bootctl set-timeout-oneshot 1) — so rebooting is all you need to do:
+A REBOOT IS NOW REQUIRED, AND YOU NEED TO PERFORM TWO MANUAL ACTIONS:
 
-  [1] reboot:
-        systemctl reboot
+  [1] ENABLE "CUSTOM SECURE BOOT KEYS", ALSO CALLED "SETUP MODE".
 
-  [2] when the shim's MokManager proposes erasing the enrolled MOK keys,
-      accept it, entering the password:
-        root
+      Upon reboot, you will land automatically in the firmware configuration
+      interface where you need to enable Setup Mode.
+      In some firmwares (eg. QEMU/OVMF), this is done by deleting the PK key.
 
-  [3] boot back into the OS WITHOUT enrolling any key: the MOK list is now
-      down to the shim's built-in certificate.  Continue the switch with:
-        fwaudit next
+  [2] RESET MOK
+
+      After exiting the firmware configuration interface, and going through one
+      or several reboots depending on your firmware, you will land in the MOK
+      Manager interface.
+      Press any key within 8 seconds to perform MOK management, then select
+      "Reset MOK", confirm with the root password ('root') and reboot.
+
+Upon reboot, you will land automatically in the Linux shell.
+You MUST NOT enroll the Secure Boot keys at this stage.
+You can then carry on the audit with `fwaudit next`.
+
+Reboot now to perform those actions, with:
+    systemctl reboot
 """
 
 
@@ -66,8 +72,6 @@ def prepare_custom_keys_switch(state: State) -> int:
                 ["bootctl", "reboot-to-firmware", "true"]):
         rc = state.run_cmd(STEP, cmd)
         if rc != 0:
-            state.note("[fwaudit] %s: %s failed (rc=%d); fix and re-run "
-                       "'fwaudit next'." % (STEP, " ".join(cmd), rc))
             return rc
     for ln in GUIDE.splitlines():
         state.note("[fwaudit] %s: %s" % (STEP, ln))

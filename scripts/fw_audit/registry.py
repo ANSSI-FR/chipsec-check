@@ -167,8 +167,8 @@ def run_step(state: State, name: str, force: bool = False) -> int:
     else:
         # leave the failed step as the resume point so 'next' retries it
         _point_current(state, name)
-        state.note("[fwaudit] %s: FAILED (rc=%d); fix and re-run 'fwaudit next'"
-                   % (name, rc))
+        state.note("[fwaudit] %s: FAILED (rc=%d); fix and re-run 'fwaudit "
+                   "next', or skip with 'fwaudit skip'" % (name, rc))
     return rc
 
 

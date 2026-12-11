@@ -1354,7 +1354,12 @@ class CliEndToEndTest(FwauditTestCase):
         rc, out, err = run_cli(["run", "prepare-custom-keys-switch", "--force"],
                                self._root)
         self.assertEqual(rc, 7)
-        self.assertIn("bootctl set-timeout-oneshot 1 failed (rc=7)", err)
+        # no per-command note anymore: the registry FAILED line points back,
+        # and the step log holds the arming command and its output
+        self.assertIn("FAILED (rc=7)", err)
+        self.assertIn("fwaudit skip", err)
+        self.assertIn("$ bootctl set-timeout-oneshot 1",
+                      self.read_file("logs/steps/prepare-custom-keys-switch.log"))
         self.assertFalse(os.path.exists(os.path.join(
             self.host_dir(), "state", "done", "prepare-custom-keys-switch")))
 
@@ -1481,14 +1486,24 @@ class CliEndToEndTest(FwauditTestCase):
         self.addCleanup(_pop_env, "FAKE_BOOTCTL_RC", None)
         self.set_setup_mode()
         shim, systemd = self.loader_files()
+        # the step backs the shim up before the arming failure, so clean the
+        # .back now — a leaked one would trip the next test, which shares
+        # this ESP fixture (a failed assertion in this test can't skip the
+        # cleanup if it was registered before the assertions)
+        self.addCleanup(_rm, self.esp("EFI", "BOOT", "BOOTX64.EFI.back"))
         run_cli(["init"], self._root)
         rc, out, err = run_cli(["run", "finish-custom-keys-switch", "--force"],
                                self._root)
         self.assertEqual(rc, 7)
-        self.assertIn("bootctl set-timeout-oneshot 1 failed (rc=7)", err)
+        # no per-command note anymore: the registry FAILED line points back,
+        # and the step log holds the arming command and its output
+        self.assertIn("FAILED (rc=7)", err)
+        self.assertIn("fwaudit skip", err)
+        log = self.read_file("logs/steps/finish-custom-keys-switch.log")
+        self.assertIn("$ bootctl set-timeout-oneshot 1", log)
+        self.assertIn("bootctl: set-timeout-oneshot 1", log)   # its output
         self.assertFalse(os.path.exists(os.path.join(
             self.host_dir(), "state", "done", "finish-custom-keys-switch")))
-        self.addCleanup(os.unlink, self.esp("EFI", "BOOT", "BOOTX64.EFI.back"))
 
     def test_finish_requires_setup_mode(self):
         shim, systemd = self.loader_files()

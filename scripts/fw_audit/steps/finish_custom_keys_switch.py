@@ -63,17 +63,19 @@ SHIM_CERT = "fedoraca"
 
 #: The operator-facing sequence for the enrollment reboot.
 GUIDE = """\
-The firmware is in Setup Mode and the MOK store is down to the shim's
-built-in certificate.  systemd-boot is installed and the next boot is
-configured to run the secure-boot-keys-auto entry once
-(bootctl set-oneshot, boot menu shown for one second), which enrolls the
-custom UEFI keys automatically.  All you need to do is reboot:
+A REBOOT IS NOW REQUIRED TO ENROLL CUSTOM SECURE BOOT KEYS.
 
-  [1] reboot -- a NORMAL boot, not back into the firmware setup:
-        systemctl reboot
+Upon reboot, the keys should be enrolled automatically by systemd-boot.
+Do NOT press any key during the 15-second countdown, it would abort enrollment.
 
-  [2] once back in the OS, finish the switch with:
-        fwaudit next
+After enrollment, check that signed binaries are enforced by trying to load
+"UEFI Shell (unsigned)".
+
+You can then boot the default Fedora entry and carry on the audit with
+`fwaudit next`.
+
+Reboot now to perform those actions, with:
+    systemctl reboot
 """
 
 
@@ -105,11 +107,11 @@ def finish_custom_keys_switch(state: State) -> int:
     efivars = Path(os.environ.get(FWAUDIT_EFIVARS) or DEFAULT_EFIVARS)
     if not _setup_mode(efivars):
         return _fail(state, [
-            "the firmware is not in Setup Mode (%s does not report it)." % efivars,
-            "The MOK erasure and Setup Mode must be approved from the firmware",
-            "first; reboot into the firmware setup (systemctl reboot --firmware-setup),",
-            "accept the shim's MOK-erasure proposal (password: root) and boot back",
-            "without enrolling any key, then re-run 'fwaudit next'.",
+            "the firmware is not in Setup Mode (%s does not report it)."
+            % efivars,
+            "Try re-running the previous step and follow its instructions "
+            "carefully:",
+            "    fwaudit run prepare-custom-keys-switch --force",
         ])
 
     # The MOK list after the erase: only the shim's built-in certificate may
@@ -122,21 +124,21 @@ def finish_custom_keys_switch(state: State) -> int:
     lines = [ln for ln in mok.read_text(errors="replace").splitlines()
              if ln.strip()]
     foreign = [ln for ln in lines if SHIM_CERT not in ln]
-    if not any(SHIM_CERT in ln for ln in lines):
-        return _fail(state, [
-            "the MOK store shows no %s certificate — did the erase go through?" % SHIM_CERT,
-            "Reboot into the firmware setup (systemctl reboot --firmware-setup),",
-            "accept the shim's MOK-erasure proposal (password: root), boot back",
-            "without enrolling any key, then re-run 'fwaudit next'.",
-        ])
     if foreign:
         return _fail(state, [
             "the MOK store still holds %d certificate(s) besides the shim's "
             "built-in %s:" % (len(foreign), SHIM_CERT),
         ] + ["    %s" % ln for ln in foreign] + [
-            "Reboot into the firmware setup (systemctl reboot --firmware-setup),",
-            "accept the shim's MOK-erasure proposal (password: root), boot back",
-            "without enrolling any key, then re-run 'fwaudit next'.",
+            "Try re-running the previous step then select 'Reset MOK' in "
+            "the MOK manager:",
+            "    fwaudit run prepare-custom-keys-switch --force",
+        ])
+    if not any(SHIM_CERT in ln for ln in lines):
+        return _fail(state, [
+            "the MOK store shows no %s certificate — did you already "
+            "replace the shim with systemd-boot?" % SHIM_CERT,
+            "In that case, you can skip this step with 'fwaudit skip', "
+            "reboot and enroll the certificates.",
         ])
 
     # Install systemd-boot in the shim's place (the .back is the only copy).
@@ -146,7 +148,7 @@ def finish_custom_keys_switch(state: State) -> int:
     systemd_boot = esp / SYSTEMD_BOOT
     if backup.exists():
         return _fail(state, [
-            "%s already exists — it is the only copy of the shim left." % backup,
+            "%s already exists." % backup,
             "Nothing is overwritten.  Keep it somewhere safe (e.g. move it into",
             "the audit tree), then re-run 'fwaudit next':",
             "    mv %s %s" % (backup, state.bios_dir / "BOOTX64.EFI.back"),
@@ -172,8 +174,6 @@ def finish_custom_keys_switch(state: State) -> int:
                 ["bootctl", "set-oneshot", "secure-boot-keys-auto"]):
         rc = state.run_cmd(STEP, cmd)
         if rc != 0:
-            state.note("[fwaudit] %s: %s failed (rc=%d); fix and re-run "
-                       "'fwaudit next'." % (STEP, " ".join(cmd), rc))
             return rc
     for ln in GUIDE.splitlines():
         state.note("[fwaudit] %s: %s" % (STEP, ln))

@@ -58,9 +58,6 @@ def _maybe_auto_reboot(args, state: State, name: str) -> None:
     step = STEPS.get(name)
     if step is None or not step.reboot_after:
         return
-    state.note("[fwaudit] rebooting automatically in %d second%s, cancel "
-               "with: systemctl reboot --when=cancel"
-               % (seconds, "s" if seconds != 1 else ""))
     proc = subprocess.run(
         ["systemctl", "reboot", "--when=+%ds" % seconds],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -71,6 +68,9 @@ def _maybe_auto_reboot(args, state: State, name: str) -> None:
                          "--when=+%ds (%s)\n" % (seconds, out))
         if out:
             state.note("[fwaudit] %s" % out)
+        state.note("[fwaudit] rebooting automatically in %d second%s, cancel "
+                   "with: systemctl reboot --when=cancel"
+                   % (seconds, "s" if seconds != 1 else ""))
     else:
         state.note("[fwaudit] error: could not schedule the reboot (rc=%d): %s"
                    % (proc.returncode, out))
