@@ -814,8 +814,8 @@ enforced by default; `bios/custom_keys/summary.txt` must list an enrolled
 PK and `bios/bootctl.txt` (recorded by `check-no-shim` after the pivot)
 must read `Secure Boot: enabled (user)` — out of Setup Mode under the
 custom keys; and the largest accepted size of `bios/dbx-fill.txt` must
-meet the fwaudit policy's `dbx_min_size` (KiB, default
-`DBX_MIN_SIZE_DEFAULT` = 31 — a `check-dbx-max-size` 63/127 reject is
+meet the fwaudit policy's mandatory `dbx_min_size` (KiB; 31 in the default
+`policy/fwaudit.json` — a `check-dbx-max-size` 63/127 reject is
 fine, a 31 success meets a 31 minimum).  SUCCESS when every check passes;
 WARN when any required input (a
 key summary, the HSI dump, bootctl, dbx-fill, or the policy) is missing.
@@ -841,8 +841,9 @@ SUCCESS when every check passes; missing inputs WARN.
 `HsiResult == HsiResultSuccess`, the score starts at the highest level
 present and every mismatch drops it to `min(score, level - 1)` (a HSI-3
 failure caps the score at 2, exactly as `fwupdmgr security` scales).  The
-score must be at least the fwaudit policy's `hsi_level` (default 3);
-below it the section FAILs.  The `HSI:2!` score line of
+score must be at least the fwaudit policy's mandatory `hsi_level` (3 in
+the default `policy/fwaudit.json`); below it the section FAILs.  The
+`HSI:2!` score line of
 `bios/fwupd-hsi.txt` (ANSI codes stripped, trailing `!` ignored) is
 cross-checked against the recomputation — a disagreement WARNs.  The
 failed tests are listed per level like the `✘` lines of `fwupdmgr

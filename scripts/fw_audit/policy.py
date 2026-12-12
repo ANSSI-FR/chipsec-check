@@ -4,7 +4,8 @@ The fwaudit policy is **not** a fwsetup policy database (those live in the
 directory it points to): it describes fwaudit itself.  It holds the value
 of the ``fwsetup check --policy`` flag the audit uses:
 
-    {"version": 1, "fwsetup_policy": "fwsetup/"}
+    {"version": 1, "fwsetup_policy": "fwsetup/",
+     "dbx_min_size": 31, "hsi_level": 3}
 
 ``fwsetup_policy`` may be a single file, a directory (fwsetup loads every
 ``*.json`` in it, non-recursively), or a comma-separated list.  Relative
@@ -12,10 +13,10 @@ values resolve against the fwaudit policy file's own directory, so the
 checkout layout ``scripts/policy/{fwaudit.json, fwsetup/default.json}``
 works whatever the current directory is.
 
-An optional ``dbx_min_size`` (integer KiB) sets the minimum dbx capacity
-the ``secure-boot`` report section requires (default 31 KiB), and an
-optional ``hsi_level`` (integer) sets the HSI score the ``hsi`` section
-requires (default 3).
+``dbx_min_size`` (integer KiB) is the minimum dbx capacity the
+``secure-boot`` report section requires and ``hsi_level`` (integer) the HSI
+score the ``hsi`` section requires.  Both are mandatory: a policy that
+omits either one is rejected.
 """
 
 from __future__ import annotations
@@ -35,12 +36,6 @@ INSTALLED_POLICY = "/etc/fwaudit/policy/fwaudit.json"
 #: Environment variable overriding the default (mirrors ``$FWAUDIT_ROOT``).
 POLICY_ENV = "FWAUDIT_POLICY"
 POLICY_VERSION = 1
-
-#: When ``dbx_min_size`` is absent from the policy, the required minimum dbx
-#: capacity in KiB (the unit the ``check-dbx-max-size`` step benchmarks).
-DBX_MIN_SIZE_DEFAULT = 31
-#: When ``hsi_level`` is absent from the policy, the required HSI score.
-HSI_LEVEL_DEFAULT = 3
 
 
 def resolve_policy(flag: Optional[str] = None,
@@ -75,6 +70,11 @@ def load_policy(path: Path) -> dict:
     spec = data.get("fwsetup_policy")
     if not isinstance(spec, str) or not spec.strip():
         raise AuditError("%s: missing non-empty 'fwsetup_policy' string" % path)
+    for field, check in (("dbx_min_size", dbx_min_size),
+                         ("hsi_level", hsi_level)):
+        if field not in data:
+            raise AuditError("%s: missing mandatory '%s'" % (path, field))
+        check(data)
     return data
 
 
@@ -89,15 +89,12 @@ def fwsetup_policy_path(policy_path: Path, data: dict) -> Path:
 
 
 def dbx_min_size(data: dict) -> int:
-    """The required minimum dbx capacity (KiB) the audit must accept.
-
-    Read from the policy's optional ``dbx_min_size`` (an integer number of
-    KiB, matching the ``check-dbx-max-size`` benchmark unit); absent, the
-    default is :data:`DBX_MIN_SIZE_DEFAULT`.
-    """
+    """The required minimum dbx capacity (KiB) the ``secure-boot`` report
+    section enforces — the policy's mandatory ``dbx_min_size``, an integer
+    number of KiB matching the ``check-dbx-max-size`` benchmark unit."""
     raw = data.get("dbx_min_size")
     if raw is None:
-        return DBX_MIN_SIZE_DEFAULT
+        raise AuditError("policy has no 'dbx_min_size' (mandatory field)")
     if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
         raise AuditError(
             "dbx_min_size must be a non-negative integer number of KiB: %r"
@@ -106,14 +103,11 @@ def dbx_min_size(data: dict) -> int:
 
 
 def hsi_level(data: dict) -> int:
-    """The required HSI score (1..4+) the ``hsi`` report section enforces.
-
-    Read from the policy's optional ``hsi_level``; absent, the default is
-    :data:`HSI_LEVEL_DEFAULT`.
-    """
+    """The required HSI score (1..4+) the ``hsi`` report section enforces —
+    the policy's mandatory ``hsi_level``."""
     raw = data.get("hsi_level")
     if raw is None:
-        return HSI_LEVEL_DEFAULT
+        raise AuditError("policy has no 'hsi_level' (mandatory field)")
     if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
         raise AuditError("hsi_level must be a positive integer: %r" % raw)
     return raw

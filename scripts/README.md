@@ -128,10 +128,10 @@ fwaudit report --policy FILE
                           # the checkout's policy/fwaudit.json, or the
                           # image-installed /etc/fwaudit/policy/fwaudit.json)
                           # — selects the fwsetup policy the UEFI
-                          # configuration section checks against, and sets
-                          # the Secure Boot section's required dbx size
-                          # (dbx_min_size, default 31 KiB) and the HSI
-                          # section's required score (hsi_level, default 3)
+                          # configuration section checks against, and holds
+                          # the mandatory dbx_min_size (KiB) the Secure
+                          # Boot section requires and hsi_level the HSI
+                          # section requires
 ```
 
 The output root defaults to `/srv` and can be overridden with the
@@ -273,7 +273,7 @@ dbx entries — no MOK store) and the custom keys from
 state: HSI reports `UEFI secure boot: enabled` by default (`fwupd-hsi.json`,
 else the `.txt`), `bootctl` reports `Secure Boot: enabled (user)` under the
 custom keys, and the largest accepted dbx-fill size (`bios/dbx-fill.txt`)
-meets the policy's `dbx_min_size` (default 31 KiB).  SUCCESS when all
+meets the policy's mandatory `dbx_min_size` (KiB).  SUCCESS when all
 checks pass; WARN when an input (a key summary, the HSI dump, bootctl,
 dbx-fill or the policy) is missing; FAIL when any check fails.
 
@@ -290,8 +290,8 @@ made.
 The **HSI** section recomputes the fwupd Host Security ID from
 `bios/fwupd-hsi.json`: every attribute with a `HsiLevel` must have
 `HsiResult` equal to `HsiResultSuccess`, and each mismatch drops the score
-to `min(score, level - 1)`.  The score must meet the policy's `hsi_level`
-(default 3); FAIL if not.  The score `fwupdmgr security` prints
+to `min(score, level - 1)`.  The score must meet the policy's mandatory
+`hsi_level`; FAIL if not.  The score `fwupdmgr security` prints
 (`HSI:2!`, ANSI and `!` ignored) is cross-checked against the
 recomputation (a disagreement WARNs), and every failed test is listed per
 level, as `✘ Name: result (expected …)`.

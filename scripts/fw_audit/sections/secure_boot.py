@@ -15,8 +15,7 @@ Three checks drive the status, each *FAIL*ing when it does not hold:
   (user)``: out of Setup Mode and enforcing the *custom* keys.
 - **dbx capacity** — ``bios/dbx-fill.txt`` records the largest granularity
   of the sizes the firmware accepted (3/7/15/31/63/127 KiB); the largest
-  accepted must be at least the fwaudit policy's ``dbx_min_size``
-  (default 31 KiB).
+  accepted must be at least the fwaudit policy's mandatory ``dbx_min_size``.
 
 Status: SUCCESS when every check passes; WARN when a required input (a key
 summary, the HSI dump, ``bootctl``, ``dbx-fill`` or the policy) is missing

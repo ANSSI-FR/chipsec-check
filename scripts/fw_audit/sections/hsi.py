@@ -6,7 +6,7 @@ carries a ``HsiLevel`` must have ``HsiResult`` equal to its
 each mismatching attribute drops it to ``min(score, level - 1)`` — so a
 failure at HSI-3 caps the score at 2, exactly how ``fwupdmgr security``
 scales.  The recomputed score must be at least the fwaudit policy's
-``hsi_level`` (default 3); below it the section FAILs.
+mandatory ``hsi_level``; below it the section FAILs.
 
 As a sanity check the score ``bios/fwupd-hsi.txt`` states (``HSI:2!``,
 ANSI codes and trailing ``!`` ignored) must agree with the recomputation;

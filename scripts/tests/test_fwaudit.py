@@ -2013,7 +2013,8 @@ class ReportTest(FwauditTestCase):
         d = os.path.join(self._root, "policy")
         os.makedirs(os.path.join(d, "fwsetup"), exist_ok=True)
         with open(os.path.join(d, "fwaudit.json"), "w") as fh:
-            json.dump({"version": 1, "fwsetup_policy": "fwsetup/"}, fh)
+            json.dump({"version": 1, "fwsetup_policy": "fwsetup/",
+                       "dbx_min_size": 31, "hsi_level": 3}, fh)
         with open(os.path.join(d, "fwsetup", "default.json"), "w") as fh:
             json.dump({"version": 1, "policy": {}}, fh)
         return os.path.join(d, "fwaudit.json")
@@ -2247,7 +2248,7 @@ class ReportTest(FwauditTestCase):
         policy = os.path.join(d, "fwaudit.json")
         with open(policy, "w") as fh:
             json.dump({"version": 1, "fwsetup_policy": "fwsetup/",
-                       "hsi_level": level}, fh)
+                       "dbx_min_size": 31, "hsi_level": level}, fh)
         with open(os.path.join(d, "fwsetup", "default.json"), "w") as fh:
             json.dump({"version": 1, "policy": {}}, fh)
         return policy
@@ -2604,7 +2605,8 @@ class ReportTest(FwauditTestCase):
         d = os.path.join(self._root, "policy")
         os.makedirs(os.path.join(d, "fwsetup"), exist_ok=True)
         with open(os.path.join(d, "fwaudit.json"), "w") as fh:
-            json.dump({"version": 1, "fwsetup_policy": "fwsetup/"}, fh)
+            json.dump({"version": 1, "fwsetup_policy": "fwsetup/",
+                       "dbx_min_size": 31, "hsi_level": 3}, fh)
         for name in ("a.json", "b.json"):
             with open(os.path.join(d, "fwsetup", name), "w") as fh:
                 json.dump({"version": 1, "policy": {}}, fh)
@@ -2879,7 +2881,7 @@ class ReportTest(FwauditTestCase):
         policy = os.path.join(d, "fwaudit.json")
         with open(policy, "w") as fh:
             json.dump({"version": 1, "fwsetup_policy": "fwsetup/",
-                       "dbx_min_size": 63}, fh)
+                       "dbx_min_size": 63, "hsi_level": 3}, fh)
         with open(os.path.join(d, "fwsetup", "default.json"), "w") as fh:
             json.dump({"version": 1, "policy": {}}, fh)
         self.secure_boot_inputs()
@@ -2892,7 +2894,7 @@ class ReportTest(FwauditTestCase):
         # a lower bar the firmware meets passes the dbx check
         with open(policy, "w") as fh:
             json.dump({"version": 1, "fwsetup_policy": "fwsetup/",
-                       "dbx_min_size": 31}, fh)
+                       "dbx_min_size": 31, "hsi_level": 3}, fh)
         rc, out, err = self.run_report(policy)
         self.assertEqual(rc, 0, err)
         self.assertIn("## Secure Boot — SUCCESS", self._md())
@@ -3158,12 +3160,14 @@ class PolicyTest(unittest.TestCase):
         d = tempfile.mkdtemp(prefix="fwaudit-policy-")
         self.addCleanup(shutil.rmtree, d)
         path = Path(self._policy_file(d, json.dumps(
-            {"version": 1, "fwsetup_policy": "fwsetup/"})))
+            {"version": 1, "fwsetup_policy": "fwsetup/",
+             "dbx_min_size": 31, "hsi_level": 3})))
         data = load_policy(path)
         self.assertEqual(fwsetup_policy_path(path, data), (path.parent / "fwsetup").resolve())
         # absolute specs pass through untouched
         path = Path(self._policy_file(d, json.dumps(
-            {"version": 1, "fwsetup_policy": "/opt/fwsetup-policy"})))
+            {"version": 1, "fwsetup_policy": "/opt/fwsetup-policy",
+             "dbx_min_size": 31, "hsi_level": 3})))
         self.assertEqual(fwsetup_policy_path(path, load_policy(path)),
                          Path("/opt/fwsetup-policy"))
 
@@ -3178,31 +3182,40 @@ class PolicyTest(unittest.TestCase):
                         'not json'):
             with self.assertRaises(AuditError):
                 load_policy(Path(self._policy_file(d, content)))
+        # dbx_min_size and hsi_level are mandatory: a policy omitting one
+        # (or carrying a bogus value) is rejected
+        for content in ('{"version": 1, "fwsetup_policy": "x"}',
+                        '{"version": 1, "fwsetup_policy": "x", '
+                        '"dbx_min_size": 31}',
+                        '{"version": 1, "fwsetup_policy": "x", '
+                        '"hsi_level": 3}',
+                        '{"version": 1, "fwsetup_policy": "x", '
+                        '"dbx_min_size": "big", "hsi_level": 3}'):
+            with self.assertRaises(AuditError):
+                load_policy(Path(self._policy_file(d, content)))
         with self.assertRaises(AuditError):
             load_policy(Path(os.path.join(d, "missing.json")))
 
-    def test_dbx_min_size_default_and_override(self):
-        from fw_audit.policy import DBX_MIN_SIZE_DEFAULT, dbx_min_size
+    def test_dbx_min_size_mandatory(self):
+        from fw_audit.policy import dbx_min_size
         from fw_audit.state import AuditError
-        # absent -> the documented default (at least 31 KiB)
-        self.assertEqual(dbx_min_size({"fwsetup_policy": "x"}), 31)
-        self.assertEqual(dbx_min_size({"fwsetup_policy": "x"}),
-                         DBX_MIN_SIZE_DEFAULT)
-        # a valid override is honoured; junk is rejected
+        # mandatory: a dict without it is rejected, not defaulted
+        with self.assertRaises(AuditError):
+            dbx_min_size({"fwsetup_policy": "x"})
+        # a valid value is honoured; junk is rejected
         self.assertEqual(dbx_min_size({"dbx_min_size": 63}), 63)
         self.assertEqual(dbx_min_size({"dbx_min_size": 0}), 0)
         for bad in ("31", 3.5, -1, True, "x"):
             with self.assertRaises(AuditError):
                 dbx_min_size({"dbx_min_size": bad})
 
-    def test_hsi_level_default_and_override(self):
-        from fw_audit.policy import HSI_LEVEL_DEFAULT, hsi_level
+    def test_hsi_level_mandatory(self):
+        from fw_audit.policy import hsi_level
         from fw_audit.state import AuditError
-        # absent -> the documented default
-        self.assertEqual(hsi_level({"fwsetup_policy": "x"}), 3)
-        self.assertEqual(hsi_level({"fwsetup_policy": "x"}),
-                         HSI_LEVEL_DEFAULT)
-        # a valid override is honoured; junk is rejected
+        # mandatory: a dict without it is rejected, not defaulted
+        with self.assertRaises(AuditError):
+            hsi_level({"fwsetup_policy": "x"})
+        # a valid value is honoured; junk is rejected
         self.assertEqual(hsi_level({"hsi_level": 4}), 4)
         for bad in ("3", 2.5, 0, -1, True, "x"):
             with self.assertRaises(AuditError):
