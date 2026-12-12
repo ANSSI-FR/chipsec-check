@@ -4,7 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chipsec-check-scripts"
-version = "0.1.0"
+# version comes from fw_audit.__version__, itself sourced from
+# <repo>/mkosi.version — bump it in exactly one place.
+dynamic = ["version"]
 description = "UEFI security validation tools: fwsetup (configuration policy analyzer), dbx-fill, and fwaudit (multi-boot firmware audit)"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -21,6 +23,9 @@ dependencies = []
 fwsetup = "uefi_policy.cli:main"
 dbx-fill = "dbx_fill.cli:main"
 fwaudit = "fw_audit.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "fw_audit.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["uefi_policy*", "uefi_vars*", "dbx_fill*", "fw_audit*"]

@@ -670,7 +670,7 @@ reserved for data output (nothing prints there so far).
 scripts/
   fwaudit           # thin entry point -> fw_audit.cli.main()  (./fwaudit ...)
   fw_audit/
-    __init__.py     __version__
+    __init__.py     __version__ (single source: <repo>/mkosi.version)
     cli.py          argparse dispatch
     dmi.py          DmiInfo, read_dmi, slug
     state.py        State, root/dir resolution, manifest, logs, run_cmd

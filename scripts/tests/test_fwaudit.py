@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from fw_audit import __version__ as fw_audit_version
 from fw_audit import registry
 from fw_audit.cli import main as cli_main
 from fw_audit.state import State
@@ -711,6 +712,14 @@ class CliEndToEndTest(FwauditTestCase):
 
         # the file still parses and keeps the other identity fields
         self.assertEqual(m["dmi"]["manufacturer"], "LENOVO")
+
+    def test_version_is_single_sourced_from_mkosi_version(self):
+        # bumping the version touches only <repo>/mkosi.version; the package
+        # derives __version__ from it (fw_audit/VERSION and the installed
+        # metadata are the fallbacks for pip-installed copies).
+        repo_version = (Path(__file__).resolve().parents[2]
+                        / "mkosi.version").read_text().strip()
+        self.assertEqual(fw_audit_version, repo_version)
 
     def test_run_collects_dmi_dumps(self):
         # the whole audit — custom-keys pivot and its two reboots included

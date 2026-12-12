@@ -27,6 +27,10 @@ git config --global user.email "gabriel.kerneis@ssi.gouv.fr"
 
 ## Install chipsec-check scripts
 
+# Stamp the single version source (mkosi.version) into the package so the
+# installed fwaudit reports it; fw_audit/__init__.py falls back to the
+# repo-root mkosi.version in a source checkout.
+cp "${SRCDIR}/mkosi.version" "${SRCDIR}/scripts/fw_audit/VERSION"
 pip install --no-build-isolation "${SRCDIR}/scripts" --root "${DESTDIR}"
 
 ## fwhunt-scan
