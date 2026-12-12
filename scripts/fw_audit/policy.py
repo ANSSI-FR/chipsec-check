@@ -13,7 +13,9 @@ checkout layout ``scripts/policy/{fwaudit.json, fwsetup/default.json}``
 works whatever the current directory is.
 
 An optional ``dbx_min_size`` (integer KiB) sets the minimum dbx capacity
-the ``secure-boot`` report section requires (default 31 KiB).
+the ``secure-boot`` report section requires (default 31 KiB), and an
+optional ``hsi_level`` (integer) sets the HSI score the ``hsi`` section
+requires (default 3).
 """
 
 from __future__ import annotations
@@ -37,6 +39,8 @@ POLICY_VERSION = 1
 #: When ``dbx_min_size`` is absent from the policy, the required minimum dbx
 #: capacity in KiB (the unit the ``check-dbx-max-size`` step benchmarks).
 DBX_MIN_SIZE_DEFAULT = 31
+#: When ``hsi_level`` is absent from the policy, the required HSI score.
+HSI_LEVEL_DEFAULT = 3
 
 
 def resolve_policy(flag: Optional[str] = None,
@@ -98,4 +102,18 @@ def dbx_min_size(data: dict) -> int:
         raise AuditError(
             "dbx_min_size must be a non-negative integer number of KiB: %r"
             % raw)
+    return raw
+
+
+def hsi_level(data: dict) -> int:
+    """The required HSI score (1..4+) the ``hsi`` report section enforces.
+
+    Read from the policy's optional ``hsi_level``; absent, the default is
+    :data:`HSI_LEVEL_DEFAULT`.
+    """
+    raw = data.get("hsi_level")
+    if raw is None:
+        return HSI_LEVEL_DEFAULT
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise AuditError("hsi_level must be a positive integer: %r" % raw)
     return raw

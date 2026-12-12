@@ -1,5 +1,6 @@
 {
   "version": 1,
   "fwsetup_policy": "fwsetup/",
-  "dbx_min_size": 31
+  "dbx_min_size": 31,
+  "hsi_level": 3
 }

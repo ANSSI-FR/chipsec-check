@@ -713,6 +713,7 @@ scripts/
       uefi_configuration.py  fwsetup check vs the fwaudit policy (fwupd bios/firmware-attributes.json, then bios/HpSetup.txt)
       secure_boot.py  enrolled keys + Secure Boot state + dbx capacity vs the policy
       cpu.py  virtualization + IOMMU (HSI check, lspci groups) + CPU mitigations
+      hsi.py  recompute the fwupd HSI from fwupd-hsi.json vs hsi_level, sanity-check the text score
   tests/
     test_fwaudit.py       CLI + state machine (fake dmidecode on PATH)
     test_fwaudit_dmi.py   slug / DmiInfo / read_dmi
@@ -835,7 +836,19 @@ of the lscpu dump (the kernel's report from
 `Unknown` and `Mitigation not supported` statuses FAIL the section.
 SUCCESS when every check passes; missing inputs WARN.
 
-The two check-bearing sections above (`secure-boot`, `cpu`) report
+**`hsi`** recomputes the fwupd Host Security ID from
+`bios/fwupd-hsi.json`: each attribute carrying a `HsiLevel` is checked for
+`HsiResult == HsiResultSuccess`, the score starts at the highest level
+present and every mismatch drops it to `min(score, level - 1)` (a HSI-3
+failure caps the score at 2, exactly as `fwupdmgr security` scales).  The
+score must be at least the fwaudit policy's `hsi_level` (default 3);
+below it the section FAILs.  The `HSI:2!` score line of
+`bios/fwupd-hsi.txt` (ANSI codes stripped, trailing `!` ignored) is
+cross-checked against the recomputation — a disagreement WARNs.  The
+failed tests are listed per level like the `✘` lines of `fwupdmgr
+security`, using each attribute's `Name`.
+
+The check-bearing sections above (`secure-boot`, `cpu`, `hsi`) report
 **SUCCESS** on a clean machine (not INFO, which is reserved for the
 informational `init` header) — they can both FAIL legitimately.
 
@@ -874,8 +887,9 @@ Analysis of the fwaudit audit in `<dir>`, generated <ts> by fwaudit <v>.
 *firmware setup options vs the fwaudit policy.*
 ```
 
-Sections to come (each a module in `fw_audit/sections/`): HSI report card
-with the failed tests when below HSI-3, …
+Sections to come (each a module in `fw_audit/sections/`): none currently
+drafted; the HSI report card and the IOMMU/dbx checks are now covered by
+the `hsi`, `cpu` and `secure-boot` sections above.
 
 ## 8. Open decisions / notes
 

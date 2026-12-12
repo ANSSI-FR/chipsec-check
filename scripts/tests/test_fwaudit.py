@@ -2194,6 +2194,64 @@ class ReportTest(FwauditTestCase):
         self.write_hsi_iommu(iommu)
         self.write_lspci_vmm(lspci)
 
+    # -- hsi section fixtures ---------------------------------------------------
+
+    HSI_JSON_OK = (
+        '{"SecurityAttributes": ['
+        '{"AppstreamId": "org.fwupd.hsi.Amd.SmmLocked", "Name": "SMM locked '
+        'down", "HsiLevel": 1, "HsiResult": "locked", "HsiResultSuccess": '
+        '"locked"},'
+        '{"AppstreamId": "org.fwupd.hsi.Iommu", "Name": "IOMMU", '
+        '"HsiLevel": 2, "HsiResult": "enabled", "HsiResultSuccess": '
+        '"enabled"},'
+        '{"AppstreamId": "org.fwupd.hsi.PrebootDma", "Name": "Pre-boot DMA '
+        'protection", "HsiLevel": 3, "HsiResult": "enabled", '
+        '"HsiResultSuccess": "enabled"},'
+        '{"AppstreamId": "org.fwupd.hsi.EncryptedRam", "Name": "Encrypted '
+        'RAM", "HsiLevel": 4, "HsiResult": "encrypted", "HsiResultSuccess": '
+        '"encrypted"}]}')
+
+    HSI_JSON_BELOW = (
+        '{"SecurityAttributes": ['
+        '{"AppstreamId": "org.fwupd.hsi.Amd.SmmLocked", "Name": "SMM locked '
+        'down", "HsiLevel": 1, "HsiResult": "locked", "HsiResultSuccess": '
+        '"locked"},'
+        '{"AppstreamId": "org.fwupd.hsi.Iommu", "Name": "IOMMU", '
+        '"HsiLevel": 2, "HsiResult": "enabled", "HsiResultSuccess": '
+        '"enabled"},'
+        '{"AppstreamId": "org.fwupd.hsi.Spi.ReplayProtection", "Name": "SPI '
+        'replay protection", "HsiLevel": 3, "HsiResult": "not-supported", '
+        '"HsiResultSuccess": "enabled"},'
+        '{"AppstreamId": "org.fwupd.hsi.EncryptedRam", "Name": "Encrypted '
+        'RAM", "HsiLevel": 4, "HsiResult": "encrypted", "HsiResultSuccess": '
+        '"encrypted"}]}')
+
+    def write_hsi_attrs(self, text):
+        path = os.path.join(self.host_dir(), "bios", "fwupd-hsi.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
+        return path
+
+    def write_hsi_score_txt(self, score):
+        path = os.path.join(self.host_dir(), "bios", "fwupd-hsi.txt")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write("Host Security ID: \x1b[1mHSI:%d!\x1b[0m (v1.0)\n" % score)
+        return path
+
+    def hsi_policy(self, level):
+        """An fwaudit policy with a custom ``hsi_level``."""
+        d = os.path.join(self._root, "policy")
+        os.makedirs(os.path.join(d, "fwsetup"), exist_ok=True)
+        policy = os.path.join(d, "fwaudit.json")
+        with open(policy, "w") as fh:
+            json.dump({"version": 1, "fwsetup_policy": "fwsetup/",
+                       "hsi_level": level}, fh)
+        with open(os.path.join(d, "fwsetup", "default.json"), "w") as fh:
+            json.dump({"version": 1, "policy": {}}, fh)
+        return policy
+
     def run_report(self, policy=None, host=None):
         argv = ["report"]
         if host:
@@ -2591,7 +2649,8 @@ class ReportTest(FwauditTestCase):
         self.assertEqual(sorted(data["review"]), ["BuildId", "PhyAddr"])
         md = self._md()
         self.assertIn("## UEFI configuration — WARN", md)
-        self.assertIn("**WARN** (3): UEFI configuration, Secure Boot, CPU", md)
+        self.assertIn("**WARN** (4): UEFI configuration, Secure Boot, CPU, "
+                      "HSI", md)
         self.assertIn("### Unknown options", md)
         self.assertIn("- **BuildId**: `Off` (values not covered: `On`, `Off`)", md)
         self.assertIn("(freshly written by this run)", md)
@@ -2955,6 +3014,87 @@ class ReportTest(FwauditTestCase):
         self.assertIn("## CPU — SUCCESS", md)
         self.assertIn("`IOMMU` (fwupd-hsi.txt): `Enabled`", md)
 
+    # -- hsi section -----------------------------------------------------------
+
+    def test_hsi_meets_policy_success(self):
+        run_cli(["init"], self._root)
+        self.write_hsi_attrs(self.HSI_JSON_OK)      # score 4, all levels pass
+        self.write_hsi_score_txt(4)
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## HSI — SUCCESS", md)
+        self.assertIn("Recomputed from `bios/fwupd-hsi.json`: **4**.", md)
+        self.assertIn("The policy requires **HSI ≥ 3**: reached.", md)
+        self.assertIn("matches the recomputation.", md)
+        self.assertIn("All HSI attributes match their expected result.", md)
+        self.assertNotIn("Failed tests by level", md)
+
+    def test_hsi_below_policy_fails(self):
+        run_cli(["init"], self._root)
+        self.write_hsi_attrs(self.HSI_JSON_BELOW)   # the HSI-3 SPI test fails
+        self.write_hsi_score_txt(2)
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## HSI — FAIL", md)
+        self.assertIn("Recomputed from `bios/fwupd-hsi.json`: **2**.", md)
+        self.assertIn("the machine reaches **2** — below it.", md)
+        self.assertIn("matches the recomputation.", md)
+        self.assertIn("#### HSI-3", md)
+        self.assertIn("- ✘ **SPI replay protection**: `not-supported` "
+                      "(expected `enabled`)", md)
+
+    def test_hsi_sanity_mismatch_warns(self):
+        # Score passes, but the text report disagrees with the recomputation:
+        # a WARN (data or parser drift), not a security FAIL.
+        run_cli(["init"], self._root)
+        self.write_hsi_attrs(self.HSI_JSON_OK)      # recomputed 4
+        self.write_hsi_score_txt(3)                 # but the text says 3
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## HSI — WARN", md)
+        self.assertIn("sanity check mismatch:", md)
+        self.assertIn("reports **HSI:3**", md)
+        self.assertIn("the recomputation reaches **4**.", md)
+        self.assertNotIn("the machine reaches", md)
+
+    def test_hsi_policy_level_override(self):
+        # A policy raising the bar fails; a lower target the machine meets
+        # succeeds — the default of 3 is only the fallback.
+        run_cli(["init"], self._root)
+        self.write_hsi_attrs(self.HSI_JSON_OK)      # score 4
+        self.write_hsi_score_txt(4)
+        policy = self.hsi_policy(5)
+        rc, out, err = self.run_report(policy)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("## HSI — FAIL", self._md())
+        self.assertIn("The policy requires **HSI ≥ 5**; the machine reaches "
+                      "**4** — below it.", self._md())
+        policy = self.hsi_policy(4)
+        rc, out, err = self.run_report(policy)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("## HSI — SUCCESS", self._md())
+        self.assertIn("The policy requires **HSI ≥ 4**: reached.", self._md())
+
+    def test_hsi_missing_json_warns(self):
+        run_cli(["init"], self._root)
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## HSI — WARN", md)
+        self.assertIn("the HSI cannot be recomputed.", md)
+
+    def test_hsi_missing_txt_warns(self):
+        run_cli(["init"], self._root)
+        self.write_hsi_attrs(self.HSI_JSON_OK)
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## HSI — WARN", md)
+        self.assertIn("cannot be cross-checked", md)
+
     def test_report_policy_flag_and_env_override(self):
         run_cli(["init"], self._root)
         self.write_attrs()
@@ -3054,6 +3194,19 @@ class PolicyTest(unittest.TestCase):
         for bad in ("31", 3.5, -1, True, "x"):
             with self.assertRaises(AuditError):
                 dbx_min_size({"dbx_min_size": bad})
+
+    def test_hsi_level_default_and_override(self):
+        from fw_audit.policy import HSI_LEVEL_DEFAULT, hsi_level
+        from fw_audit.state import AuditError
+        # absent -> the documented default
+        self.assertEqual(hsi_level({"fwsetup_policy": "x"}), 3)
+        self.assertEqual(hsi_level({"fwsetup_policy": "x"}),
+                         HSI_LEVEL_DEFAULT)
+        # a valid override is honoured; junk is rejected
+        self.assertEqual(hsi_level({"hsi_level": 4}), 4)
+        for bad in ("3", 2.5, 0, -1, True, "x"):
+            with self.assertRaises(AuditError):
+                hsi_level({"hsi_level": bad})
 
 
 class FactoryKeysTest(FwauditTestCase):

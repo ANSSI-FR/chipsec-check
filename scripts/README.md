@@ -130,7 +130,8 @@ fwaudit report --policy FILE
                           # — selects the fwsetup policy the UEFI
                           # configuration section checks against, and sets
                           # the Secure Boot section's required dbx size
-                          # (dbx_min_size, default 31 KiB)
+                          # (dbx_min_size, default 31 KiB) and the HSI
+                          # section's required score (hsi_level, default 3)
 ```
 
 The output root defaults to `/srv` and can be overridden with the
@@ -285,6 +286,15 @@ is `Not affected` or carries a working `Mitigation; …` — a `Vulnerable`,
 `Unknown` or `Mitigation not supported` status fails the section.  SUCCESS
 when everything passes; WARN when an input is missing so a check cannot be
 made.
+
+The **HSI** section recomputes the fwupd Host Security ID from
+`bios/fwupd-hsi.json`: every attribute with a `HsiLevel` must have
+`HsiResult` equal to `HsiResultSuccess`, and each mismatch drops the score
+to `min(score, level - 1)`.  The score must meet the policy's `hsi_level`
+(default 3); FAIL if not.  The score `fwupdmgr security` prints
+(`HSI:2!`, ANSI and `!` ignored) is cross-checked against the
+recomputation (a disagreement WARNs), and every failed test is listed per
+level, as `✘ Name: result (expected …)`.
 
 Must be run as root — `dmidecode` reads `/dev/mem` for the dumps, and the
 identity's `product_uuid` (`/sys/class/dmi/id/product_uuid`) is root-only
