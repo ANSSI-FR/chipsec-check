@@ -54,6 +54,57 @@ class AnalyzeTest(unittest.TestCase):
         results = evaluate([mk_option("hp-x/Good", "Enable", ["Enable"])], policy)
         self.assertNotIn("Violations:", build_report(results))
 
+    def test_report_violations_acceptable_values(self):
+        # Violations spell out the policy-accepted values, except the
+        # self-evident enable/disable-style booleans (case-insensitive).
+        policy = Policy(entries={
+            "hp-x/Bad": PolicyEntry(reject=["Disable"]),            # no accept
+            "hp-x/Toggle": PolicyEntry(accept=["Enabled"],
+                                       reject=["Disabled"]),       # obvious
+            "hp-x/Mode": PolicyEntry(
+                accept=["Require Acknowledgment"],
+                reject=["Time out after 15 seconds"]),
+        })
+        results = evaluate([
+            mk_option("hp-x/Bad", "Disable", ["Disable", "Enable"]),
+            mk_option("hp-x/Toggle", "Disabled", ["Enabled", "Disabled"]),
+            mk_option("hp-x/Mode", "Time out after 15 seconds",
+                      ["Require Acknowledgment", "Time out after 15 seconds"]),
+        ], policy)
+        report = build_report(results, policy)
+        viol = report.split("Violations:")[1]
+        self.assertIn(
+            "  Mode: Time out after 15 seconds   "
+            "[acceptable: Require Acknowledgment]\n", viol)
+        # empty accept and obvious-only accept get no annotation
+        self.assertIn("  Bad: Disable\n", viol)
+        self.assertIn("  Toggle: Disabled\n", viol)
+
+    def test_report_acceptable_values_case_insensitive(self):
+        # The obvious set covers case variants (yeS/EnAbLe) and surrounds
+        # whitespace.
+        policy = Policy(entries={
+            "hp-x/T": PolicyEntry(accept=["FeDeRatEd", "YeS"], reject=["No"]),
+        })
+        r = evaluate([mk_option("hp-x/T", "No", ["Yes", "No"])], policy)[0]
+        report = build_report([r], policy)
+        self.assertIn("T: No   [acceptable: FeDeRatEd]", report.split(
+            "Violations:")[1])
+        self.assertNotIn("YeS", report)
+
+    def test_report_acceptable_omitted_without_policy(self):
+        # build_report stays callable without a policy; no acceptable
+        # annotation is produced then.
+        policy = Policy(entries={
+            "hp-x/Bad": PolicyEntry(reject=["Disable"]),
+        })
+        results = evaluate([mk_option("hp-x/Bad", "Disable", ["Disable"])],
+                           policy)
+        report = build_report(results)
+        self.assertIn("Bad: Disable", report)
+        self.assertNotIn("[acceptable", report)
+
+
     def test_table_drops_vendor_prefix(self):
         policy = Policy(entries={"hp-x/Bad": PolicyEntry(reject=["Disable"])})
         results = evaluate([mk_option("hp-x/Bad", "Disable", ["Disable", "Enable"])],

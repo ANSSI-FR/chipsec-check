@@ -158,7 +158,12 @@ single scalar.
 
 ### Output
 
-- **stdout** — readable report table + per-status summary counts.
+- **stdout** — readable report table + per-status summary counts. The
+  **Violations** block also names each violating option's policy-accepted
+  values that are worth spelling out (`   [acceptable: …]`), skipping the
+  self-evident enable/disable-style booleans (`Enable`/`Disabled`/`Yes`/`No`/
+  `True`/`False`, case-insensitive) — an option set the "wrong" way obviously
+  needs its flip. The fwaudit report section parses this annotation.
 - **Review file** (see section 5) — only unknown options/values.
 
 ## 5. Review workflow

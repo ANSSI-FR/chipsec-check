@@ -337,10 +337,11 @@ FAKE_FWSETUP = """#!/bin/sh
 # fake fwsetup for the uefi-configuration report section: canned 'check'
 # output.  FAKE_FWSETUP_VIOLATIONS / FAKE_FWSETUP_UNKNOWN (space-separated
 # option names) seed the report; FAKE_FWSETUP_UNKNOWN_VALUE adds uncovered
-# values; FAKE_FWSETUP_OK sets the OK count.  When --review is passed and
-# unknowns exist, a small review file is written there (the real tool
-# refuses to overwrite one).  FAKE_FWSETUP_RC forces a failing exit;
-# FAKE_FWSETUP_ARGS records the argv in a file for assertions.
+# values; FAKE_FWSETUP_OK sets the OK count.  FAKE_FWSETUP_ACCEPTABLE
+# ('Name=val1,val2|Name2=…') attaches acceptable values to violation lines.
+# When --review is passed and unknowns exist, a small review file is written
+# there (the real tool refuses to overwrite one).  FAKE_FWSETUP_RC forces a
+# failing exit; FAKE_FWSETUP_ARGS records the argv in a file for assertions.
 if [ -n "$FAKE_FWSETUP_ARGS" ]; then
   printf '%s\\n' "$@" > "$FAKE_FWSETUP_ARGS"
 fi
@@ -371,7 +372,14 @@ printf '  OK               %s\\n' "${FAKE_FWSETUP_OK:-10}"
 [ "$nuu" -gt 0 ] && printf '  UNKNOWN_VALUE    %s\\n' "$nuu"
 if [ "$nv" -gt 0 ]; then
   printf 'Violations:\\n'
-  for o in $violations; do printf '  %s: On\\n' "$o"; done
+  for o in $violations; do
+    acc=
+    if [ -n "$FAKE_FWSETUP_ACCEPTABLE" ]; then
+      _line=$(printf '%s\\n' "$FAKE_FWSETUP_ACCEPTABLE" | tr '|' '\\n' | sed -n "s/^$o=//p")
+      [ -n "$_line" ] && acc="   [acceptable: $_line]"
+    fi
+    printf '  %s: On%s\\n' "$o" "$acc"
+  done
 fi
 if [ -n "$review" ] && [ "$((nu + nuu))" -gt 0 ]; then
   {
@@ -1974,6 +1982,17 @@ class ReportTest(FwauditTestCase):
             fh.write(text)
         return path
 
+    def write_hpsetup(self, text=None):
+        """The HP setup report the section prefers over the fwupd dump."""
+        if text is None:
+            text = ("Secure Boot\n\tDisable\n\t*Enable\n"
+                    "Custom Option\n\t*Value A\n\tValue B\n")
+        path = os.path.join(self.host_dir(), "bios", "HpSetup.txt")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
+        return path
+
     def fwsetup_policy(self):
         """Checkout-like policy tree: fwaudit.json -> fwsetup/default.json."""
         d = os.path.join(self._root, "policy")
@@ -2176,6 +2195,55 @@ class ReportTest(FwauditTestCase):
         self.assertIn("## UEFI configuration — FAIL", md)
         self.assertIn("**FAIL** (1): UEFI configuration", md)
 
+    def test_uefi_config_violations_show_acceptable_values(self):
+        # Violation lines name the policy-accepted values worth spelling out
+        # (the self-evident enable/disable booleans are already dropped by
+        # fwsetup itself; the section renders what it is told).
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        self.fake_env("FAKE_FWSETUP_VIOLATIONS", "BootLocker PhotoOnly")
+        self.fake_env("FAKE_FWSETUP_ACCEPTABLE",
+                      "BootLocker=Auto,Custom|PhotoOnly=Daily")
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("- **BootLocker**: `On` "
+                      "(acceptable: `Auto`, `Custom`)", md)
+        self.assertIn("- **PhotoOnly**: `On` (acceptable: `Daily`)", md)
+        # a bare violation without acceptable values stays unannotated
+        self.fake_env("FAKE_FWSETUP_ACCEPTABLE", "")
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        self.assertIn("- **BootLocker**: `On`", self._md())
+        self.assertNotIn("(acceptable:", self._md())
+
+    def test_uefi_config_prefers_hpsetup_over_fwupd_dump(self):
+        # When both dumps are present the HP setup report wins, and the
+        # report states which source it analyzed (and with which format).
+        run_cli(["init"], self._root)
+        hpsetup = self.write_hpsetup()
+        self.write_attrs()
+        args = self.fwsetup_args()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("Analyzed `%s`" % hpsetup, md)
+        self.assertIn("## UEFI configuration — INFO", md)
+        argv = self.read_fwsetup_args(args)
+        self.assertIn(hpsetup, argv)
+        self.assertIn("hp-setup", argv)
+        self.assertNotIn("firmware-attributes.json", argv)
+
+    def test_uefi_config_hpsetup_without_fwupd_dump(self):
+        # The HP report alone is enough: no fwupd attributes dump required.
+        run_cli(["init"], self._root)
+        hpsetup = self.write_hpsetup()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("Analyzed `%s`" % hpsetup, md)
+        self.assertIn("## UEFI configuration — INFO", md)
+
     def test_uefi_config_unknowns_write_review_and_warn(self):
         run_cli(["init"], self._root)
         self.write_attrs()
@@ -2224,7 +2292,8 @@ class ReportTest(FwauditTestCase):
         self.assertEqual(rc, 0, err)
         md = self._md()
         self.assertIn("## UEFI configuration — WARN", md)
-        self.assertIn("no `bios/firmware-attributes.json`", md)
+        self.assertIn("no `bios/HpSetup.txt` (the `collect-hp-attributes` "
+                      "step) nor `bios/firmware-attributes.json`", md)
 
     def test_uefi_config_missing_policy_warns(self):
         run_cli(["init"], self._root)

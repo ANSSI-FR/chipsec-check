@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
-from typing import IO, List, Sequence, Tuple
+from typing import IO, List, Optional, Sequence, Tuple
 
 from uefi_policy.model import STATUS_PRECEDENCE, Result, Status
 from uefi_policy.policy import Policy, PolicyEntry
+
+#: Self-evident enable/disable-style values.  Spelling out *accepted* variants
+#: like these next to a violation adds nothing (an option set the "wrong" way
+#: obviously needs the flip), so they are dropped from the acceptable-values
+#: annotation; everything else is spelled out.
+_OBVIOUS_BOOLS = frozenset(
+    "enable enabled disable disabled yes no true false".split())
 
 
 def _drop_vendor(path: str) -> str:
@@ -34,7 +41,22 @@ def _escape(value: str) -> str:
     return ascii(value)[1:-1]
 
 
-def build_report(results: Sequence[Result]) -> str:
+def _acceptable_values(entry: Optional[PolicyEntry]) -> List[str]:
+    """Policy-accepted values worth spelling out for a violating option.
+
+    Returns the entry's ``accept`` list minus the self-evident
+    enable/disable-style booleans (see ``_OBVIOUS_BOOLS``, case-insensitive).
+    Missing/wildcard/accepted-nothing entries yield nothing: there is no
+    explicit acceptable set to report.
+    """
+    if entry is None or entry.wildcard or not entry.accept:
+        return []
+    return [v for v in entry.accept
+            if v.strip().lower() not in _OBVIOUS_BOOLS]
+
+
+def build_report(results: Sequence[Result],
+                 policy: Optional[Policy] = None) -> str:
     lines: List[str] = []
     lines.append(f"{'OPTION':<50} {'CURRENT':<40} STATUS")
     lines.append("-" * 100)
@@ -59,7 +81,12 @@ def build_report(results: Sequence[Result]) -> str:
         for r in violations:
             current = _escape(r.option.current_value or "")
             key = _drop_vendor(r.option.path)
-            lines.append(f"  {key}: {current}")
+            line = f"  {key}: {current}"
+            entry = policy.get(r.option.path) if policy else None
+            acceptable = [_escape(v) for v in _acceptable_values(entry)]
+            if acceptable:
+                line += "   [acceptable: " + ", ".join(acceptable) + "]"
+            lines.append(line)
     # Trailing newline so the report is ready to write directly to a stream.
     return "\n".join(lines) + "\n"
 

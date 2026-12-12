@@ -62,7 +62,7 @@ def cmd_check(args: argparse.Namespace, stream=None) -> int:
         return 1
 
     results = evaluate(options, policy)
-    stream.write(build_report(results))
+    stream.write(build_report(results, policy))
 
     review = gather_review(results, policy)
     if args.review is None:

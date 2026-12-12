@@ -1,12 +1,16 @@
 """uefi-configuration — firmware setup options vs the fwaudit policy.
 
-Runs ``fwsetup check`` on the collected ``bios/firmware-attributes.json``
-(the ``fwupdmgr get-bios-settings --json`` dump) against the fwsetup policy
-the fwaudit policy file points at (``--policy`` / ``$FWAUDIT_POLICY``,
-default ``policy/fwaudit.json``).  Presents policy **violations** and the
-options the policy does not cover yet, plus a copy-pastable review
-workflow (``fwsetup policy review`` / ``policy update``) that turns those
-unknowns into policy entries.
+Runs ``fwsetup check`` on the collected configuration dump against the
+fwsetup policy the fwaudit policy file points at (``--policy`` /
+``$FWAUDIT_POLICY``, default ``policy/fwaudit.json``).  The preferred source
+is the HP setup report ``bios/HpSetup.txt`` (the ``collect-hp-attributes``
+step); when absent the ``collect-fwupd`` dump
+``bios/firmware-attributes.json`` (``fwupdmgr get-bios-settings --json``) is
+used instead.  The analyzed file and its format are named in the report.
+Presents policy **violations** (with the policy-accepted values worth
+spelling out) and the options the policy does not cover yet, plus a
+copy-pastable review workflow (``fwsetup policy review`` / ``policy update``)
+that turns those unknowns into policy entries.
 
 Status: INFO when the dump fully conforms, WARN when unknown options need
 review or a required input (dump, policy, ``fwsetup`` binary) is missing,
@@ -31,15 +35,29 @@ from ..report import FAIL, INFO, WARN, Report, SectionBody, register
 
 REVIEW_NAME = "fwsetup-review.json"
 
+#: fwsetup appends this marker to a violation line, followed by the
+#: policy-accepted values worth spelling out (obvious enable/disable
+#: booleans are dropped there itself).
+_ACCEPTABLE_MARKER = " [acceptable: "
+
 
 @register(title="UEFI configuration",
           description="firmware setup options vs the fwaudit policy")
 def uefi_configuration(report: Report) -> Tuple[str, SectionBody]:
+    hpsetup = report.path("bios", "HpSetup.txt")
     attrs = report.path("bios", "firmware-attributes.json")
-    if not attrs.is_file():
+    if hpsetup.is_file():
+        # The HP report names the *applied* setup authoritatively; prefer it
+        # over the fwupdmgr dump whenever the collect-hp-attributes step left
+        # one behind.
+        source, fmt = hpsetup, "hp-setup"
+    elif attrs.is_file():
+        source, fmt = attrs, "fwupd-json"
+    else:
         return WARN, [
-            "no `bios/firmware-attributes.json` (the `collect-fwupd` step "
-            "writes it); the configuration cannot be checked.",
+            "no `bios/HpSetup.txt` (the `collect-hp-attributes` step) nor "
+            "`bios/firmware-attributes.json` (the `collect-fwupd` step); "
+            "the configuration cannot be checked.",
         ]
 
     if report.policy is None:
@@ -64,18 +82,23 @@ def uefi_configuration(report: Report) -> Tuple[str, SectionBody]:
 
     review = report.host_dir / REVIEW_NAME
     have_review = review.is_file()
-    argv = ["fwsetup", "check", str(attrs), "--policy", str(spec)]
+    argv = ["fwsetup", "check", str(source), "--format", fmt,
+            "--policy", str(spec)]
     if not have_review:
         argv += ["--review", str(review)]
     try:
         proc = subprocess.run(argv, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True,
+                              stderr=subprocess.PIPE, text=True,
                               errors="replace", timeout=180)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return FAIL, ["could not run %s: %s" % (" ".join(argv), exc)]
 
     out = proc.stdout or ""
     if proc.returncode != 0:
+        # fwsetup's own stderr belongs in the failure block; on success its
+        # informational stderr (e.g. "no review file written") must not reach
+        # the stdout parsers below.
+        out += (proc.stderr or "")
         return FAIL, [
             "`fwsetup check` failed (rc=%d):" % proc.returncode,
             "",
@@ -91,7 +114,7 @@ def uefi_configuration(report: Report) -> Tuple[str, SectionBody]:
     freshly_written = not have_review and review.is_file()
     unknown_options = _review_entries(review) if freshly_written else []
 
-    lines = _render(attrs, spec, summary, violations, unknown_options,
+    lines = _render(source, spec, summary, violations, unknown_options,
                     review, have_review, unknown_count, freshly_written)
 
     if violations:
@@ -114,17 +137,30 @@ def _summary_counts(out: str) -> Dict[str, int]:
     return counts
 
 
-def _violations(out: str) -> List[Tuple[str, str]]:
-    """The 'Violations:' block as ``(option, current_value)`` pairs."""
+def _violations(out: str) -> List[Tuple[str, str, List[str]]]:
+    """The 'Violations:' block as ``(option, current_value, acceptable)``.
+
+    ``acceptable`` are the policy-accepted values fwsetup spelled out on the
+    line (self-evident enable/disable-style booleans are dropped there), or
+    an empty list when nothing needs spelling out.
+    """
     block = out.split("Violations:", 1)
     if len(block) < 2:
         return []
-    items: List[Tuple[str, str]] = []
+    items: List[Tuple[str, str, List[str]]] = []
     for line in block[1].splitlines():
         if not line.strip():
             continue
         name, _, value = line.strip().partition(":")
-        items.append((name.strip(), value.strip()))
+        value = value.strip()
+        acceptable: List[str] = []
+        pos = value.rfind(_ACCEPTABLE_MARKER)
+        if pos != -1 and value.endswith("]"):
+            acceptable = [v.strip()
+                          for v in value[pos + len(_ACCEPTABLE_MARKER):-1]
+                          .split(",")]
+            value = value[:pos].strip()
+        items.append((name.strip(), value, acceptable))
     return items
 
 
@@ -148,11 +184,11 @@ def _review_entries(review: Path) -> List[Tuple[str, Optional[str], List[str]]]:
     return out
 
 
-def _render(attrs, spec, summary, violations, unknown_options,
+def _render(source, spec, summary, violations, unknown_options,
             review: Path, have_review: bool, unknown_count: int,
             freshly_written: bool) -> List[str]:
     lines = [
-        "Analyzed `%s` against the fwsetup policy `%s`." % (attrs, spec),
+        "Analyzed `%s` against the fwsetup policy `%s`." % (source, spec),
         "",
         "| outcome | count |",
         "|---|---|",
@@ -167,8 +203,12 @@ def _render(attrs, spec, summary, violations, unknown_options,
 
     if violations:
         lines += ["", "### Policy violations", ""]
-        lines += ["- **%s**: `%s`" % (name, value)
-                  for name, value in violations]
+        for name, value, acceptable in violations:
+            line = "- **%s**: `%s`" % (name, value)
+            if acceptable:
+                line += " (acceptable: %s)" % ", ".join(
+                    "`%s`" % v for v in acceptable)
+            lines.append(line)
 
     if unknown_options:
         lines += ["", "### Unknown options", ""]

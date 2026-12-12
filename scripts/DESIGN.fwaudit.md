@@ -710,7 +710,7 @@ scripts/
     sections/
       __init__.py   imports section modules (registers them)
       init.py       report header "Audited machine": identity (state/manifest.json)
-      uefi_configuration.py  fwsetup check vs the fwaudit policy (bios/firmware-attributes.json)
+      uefi_configuration.py  fwsetup check vs the fwaudit policy (bios/HpSetup.txt, else bios/firmware-attributes.json)
   tests/
     test_fwaudit.py       CLI + state machine (fake dmidecode on PATH)
     test_fwaudit_dmi.py   slug / DmiInfo / read_dmi
@@ -756,8 +756,11 @@ an unknown status — is rendered as a FAIL block with the error text and
 never aborts the rest of the report.
 
 **`uefi-configuration`** runs `fwsetup check` on the collected
-`bios/firmware-attributes.json` (the `fwupdmgr get-bios-settings --json`
-dump) with the fwsetup policy named by the fwaudit policy file
+configuration dump — the HP setup report `bios/HpSetup.txt`
+(`collect-hp-attributes`) when present, else the `collect-fwupd` dump
+`bios/firmware-attributes.json` (`fwupdmgr get-bios-settings --json`; the
+analyzed source and its parser format are named in the report) — with the
+fwsetup policy named by the fwaudit policy file
 (`--policy`/`$FWAUDIT_POLICY`; resolution: the checkout's
 `policy/fwaudit.json`, then the image-installed
 `/etc/fwaudit/policy/fwaudit.json` — mkosi.build.chroot copies
@@ -766,7 +769,11 @@ dump) with the fwsetup policy named by the fwaudit policy file
 the checkout layout `policy/{fwaudit.json, fwsetup/default.json}` works
 from any directory).  It renders a count table, the policy **violations**,
 the options the policy does not cover yet (with their values), and
-copy-pastable `fwsetup policy review`/`update` commands.  Status: INFO when
+copy-pastable `fwsetup policy review`/`update` commands.  Each violation
+names the policy-accepted values worth spelling out, skipping self-evident
+enable/disable-style booleans (`Enable`/`Disabled`/`Yes`/`No`/…,
+case-insensitive — `fwsetup` drops them from the annotation it emits).
+Status: INFO when
 the dump fully conforms; WARN when unknown options need review or a
 required input (dump, policy, `fwsetup` binary) is missing; FAIL on policy
 violations or a failing `fwsetup check`.  When unknown options exist the
