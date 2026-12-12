@@ -2663,9 +2663,10 @@ class ReportTest(FwauditTestCase):
         self.assertEqual(sorted(data["review"]), ["BuildId", "PhyAddr"])
         md = self._md()
         self.assertIn("## UEFI configuration — WARN", md)
-        self.assertIn("**WARN** (4): [UEFI configuration]"
+        self.assertIn("**WARN** (5): [UEFI configuration]"
                       "(#uefi-configuration), [Secure Boot](#secure-boot), "
-                      "[CPU](#cpu), [HSI](#hsi)", md)
+                      "[CPU](#cpu), [HSI](#hsi), [Firmware image]"
+                      "(#firmware-image)", md)
         self.assertIn("### Unknown options", md)
         self.assertIn("- **BuildId**: `Off` (values not covered: `On`, `Off`)", md)
         self.assertIn("(freshly written by this run)", md)
@@ -3136,6 +3137,108 @@ class ReportTest(FwauditTestCase):
         self.assertEqual(rc, 0, err)
         self.assertIn(str((Path(policy).resolve().parent / "fwsetup")),
                       self.read_fwsetup_args(args))
+
+
+    # -- firmware-image section fixtures ----------------------------------------
+
+    FWHUNT_OK = (
+        "# fwhunt_scan_analyzer.py scan-firmware -d /usr/local/lib/fwhunt/rules "
+        "/srv/.../bios/spibios_16MB_vX.bin\n"
+        "Scanner result BRLY-2021-036 (variant: default) No threat detected\n"
+        "Scanner result CVE-2023-45233 (variant: variant1) No threat detected\n")
+
+    FWHUNT_TRIGGERED = (
+        "# fwhunt_scan_analyzer.py scan-firmware -d /usr/local/lib/fwhunt/rules "
+        "/srv/.../bios/spibios_16MB_vX.bin\n"
+        "Scanner result BRLY-2021-007 (variant: default) FwHunt rule has been "
+        "triggered and threat detected! (0138)\n"
+        "Scanner result CVE-2023-45230 (variant: variant2) No threat detected\n")
+
+    def write_fwhunt_report(self, content=None,
+                            name="spibios_16MB_vX.bin.txt"):
+        path = os.path.join(self.host_dir(), "bios", "fwhunt", name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(content if content is not None else self.FWHUNT_OK)
+        return path
+
+    def write_fwhunt_txt(self, content=None):
+        path = os.path.join(self.host_dir(), "bios", "fwhunt.txt")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(content if content is not None
+                     else self.FWHUNT_TRIGGERED)
+        return path
+
+    def test_firmware_image_clean_success(self):
+        run_cli(["init"], self._root)
+        self.write_fwhunt_report()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Firmware image — SUCCESS", md)
+        self.assertIn("No FwHunt rule triggered across **2** scanner results",
+                      md)
+        self.assertNotIn("triggered and threat detected", md)
+
+    def test_firmware_image_triggered_fails(self):
+        # any line carrying the "triggered" verdict fails the section, and
+        # the offending line is shown verbatim in the report
+        run_cli(["init"], self._root)
+        self.write_fwhunt_report(self.FWHUNT_TRIGGERED)
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Firmware image — FAIL", md)
+        self.assertIn("**1 FwHunt rule triggered:**", md)
+        self.assertIn("Scanner result BRLY-2021-007 (variant: default) "
+                      "FwHunt rule has been triggered and threat detected! "
+                      "(0138)", md)
+        self.assertNotIn("No FwHunt rule triggered", md)
+
+    def test_firmware_image_missing_warns(self):
+        # no dump at all -> the firmware image could not be dumped
+        run_cli(["init"], self._root)
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Firmware image — WARN", md)
+        self.assertIn("could not be dumped or scanned", md)
+
+    def test_firmware_image_no_scan_warns(self):
+        # the dump did not land: the scan only records an error
+        run_cli(["init"], self._root)
+        self.write_fwhunt_report(
+            "# fwhunt_scan_analyzer.py scan-firmware -d /usr/local/lib/fwhunt "
+            "rules /srv/.../bios/spibios_*.bin\n"
+            "ERROR check image path\n")
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Firmware image — WARN", md)
+        self.assertIn("produced no scanner result", md)
+        self.assertIn("ERROR check image path", md)
+
+    def test_firmware_image_historical_combined(self):
+        # the historical bios/fwhunt.txt concatenation (*** … *** section
+        # headers) is parsed like the per-image reports
+        run_cli(["init"], self._root)
+        self.write_fwhunt_txt(
+            "*** fwhunt_scan_analyzer.py scan-firmware -d "
+            "/usr/local/lib/fwhunt/rules /srv/.../bios/spibios_16MB_vX.bin ***\n"
+            "Scanner result BRLY-2021-007 (variant: default) FwHunt rule has "
+            "been triggered and threat detected! (0138)\n"
+            "*** fwhunt_scan_analyzer.py scan-firmware -d "
+            "/usr/local/lib/fwhunt/rules /srv/.../bios/spibios_64MB_vX.bin ***\n"
+            "Scanner result CVE-2023-45230 (variant: variant1) No threat "
+            "detected\n")
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Firmware image — FAIL", md)
+        self.assertIn("spibios_16MB_vX.bin", md)
+        self.assertIn("spibios_64MB_vX.bin", md)
+        self.assertIn("**2** firmware images", md)
 
 
 class PolicyTest(unittest.TestCase):

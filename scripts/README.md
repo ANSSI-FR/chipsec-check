@@ -297,7 +297,18 @@ to `min(score, level - 1)`.  The score must meet the policy's mandatory
 `hsi_level`; FAIL if not.  The score `fwupdmgr security` prints
 (`HSI:2!`, ANSI and `!` ignored) is cross-checked against the
 recomputation (a disagreement WARNs), and every failed test is listed per
-level, as `✘ Name: result (expected …)`.
+level, as `✘ Name: result (expected …)`, linked to its `Uri`
+documentation and separated by a blank line between levels.
+
+The **Firmware image** section reports the FwHunt scans of the dumped
+firmware images: the per-image reports in `bios/fwhunt/*.txt` (from the
+`analyze-firmware` step) or the historical combined `bios/fwhunt.txt` each
+record one `Scanner result …` line per rule.  Any line carrying the
+`triggered` verdict fails the section, and the offending lines are
+reproduced verbatim.  It WARNs when there is no report at all (the
+firmware image could not be dumped or scanned) or when an image produced
+no scanner results (`ERROR check image path`, `No modules were found for
+scanning`, …).
 
 Must be run as root — `dmidecode` reads `/dev/mem` for the dumps, and the
 identity's `product_uuid` (`/sys/class/dmi/id/product_uuid`) is root-only

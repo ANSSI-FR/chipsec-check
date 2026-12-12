@@ -714,6 +714,7 @@ scripts/
       secure_boot.py  enrolled keys + Secure Boot state + dbx capacity vs the policy
       cpu.py  virtualization + IOMMU (HSI check, lspci groups) + CPU mitigations
       hsi.py  recompute the fwupd HSI from fwupd-hsi.json vs hsi_level, sanity-check the text score
+      firmware_image.py  FwHunt scan results of the dumped images (bios/fwhunt/*.txt or .txt): fail on "triggered" lines
   tests/
     test_fwaudit.py       CLI + state machine (fake dmidecode on PATH)
     test_fwaudit_dmi.py   slug / DmiInfo / read_dmi
@@ -855,7 +856,20 @@ security`, using each attribute's `Name` — linked to its `Uri`
 documentation when the JSON carries one, with a blank line between the
 level blocks.
 
-The check-bearing sections above (`secure-boot`, `cpu`, `hsi`) report
+**`firmware-image`** restates what the FwHunt scans found in the firmware
+dumps: the per-image reports of `bios/fwhunt/*.txt` (the `analyze-firmware`
+step; historical scans came concatenated as `bios/fwhunt.txt` with
+`*** fwhunt_scan_analyzer.py … ***` section headers) are split into one
+block per image, each listing one `Scanner result …` line per rule.  Every
+line is checked for the `triggered` marker — the “threat detected!”
+verdict — and the offending lines are shown verbatim; any one of them
+FAILs the section.  A machine (or image) with no scanner result at all has
+nothing trustworthy to report: WARN, including the reason (`ERROR check
+image path` — the dump did not land — or `No modules were found for
+scanning`).
+
+The check-bearing sections above (`secure-boot`, `cpu`, `hsi`,
+`firmware-image`) report
 **SUCCESS** on a clean machine (not INFO, which is reserved for the
 informational `init` header) — they can both FAIL legitimately.
 
@@ -895,8 +909,9 @@ Analysis of the fwaudit audit in `<dir>`, generated <ts> by fwaudit <v>.
 ```
 
 Sections to come (each a module in `fw_audit/sections/`): none currently
-drafted; the HSI report card and the IOMMU/dbx checks are now covered by
-the `hsi`, `cpu` and `secure-boot` sections above.
+drafted; the HSI report card, the IOMMU/dbx checks and the FwHunt firmware
+scans are now covered by the `hsi`, `cpu`, `secure-boot` and
+`firmware-image` sections above.
 
 ## 8. Open decisions / notes
 
