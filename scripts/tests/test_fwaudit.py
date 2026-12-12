@@ -2110,6 +2110,90 @@ class ReportTest(FwauditTestCase):
         self.write_bootctl(bootctl)
         self.write_dbx_fill(dbx_fill)
 
+    # -- cpu section fixtures ---------------------------------------------------
+
+    LSCPU_JSON = (
+        '{"lscpu": ['
+        '{"field": "Virtualization:", "data": "AMD-V"},'
+        '{"field": "Vulnerability Meltdown:", "data": "Not affected"},'
+        '{"field": "Vulnerability Spectre v1:", "data": "Mitigation; '
+        'usercopy/swapgs barriers"}]}')
+
+    LSCPU_TXT = (
+        "Virtualization:                          AMD-V\n"
+        "Vulnerability Meltdown:                  Not affected\n"
+        "Vulnerability Spectre v1:                Mitigation; usercopy/swapgs "
+        "barriers\n")
+
+    LSPCI_VMM = (
+        "Slot:\t00:00.0\n"
+        "Class:\tHost bridge\n"
+        "Vendor:\tAMD\n"
+        "Device:\tRoot Complex\n"
+        "IOMMUGroup:\t0\n"
+        "\n"
+        "Slot:\t00:02.0\n"
+        "Class:\tHost bridge\n"
+        "Vendor:\tAMD\n"
+        "Device:\tDummy\n"
+        "IOMMUGroup:\t1\n"
+        "\n"
+        "Slot:\t00:03.1\n"
+        "Class:\tPCI bridge\n"
+        "Vendor:\tAMD\n"
+        "Device:\tTunnel\n"
+        "IOMMUGroup:\t1\n"
+        "\n"
+        "Slot:\t00:05.0\n"
+        "Class:\tHost bridge\n"
+        "Vendor:\tAMD\n"
+        "Device:\tUngrouped\n"
+        "\n")
+
+    def write_lscpu(self, text=None):
+        path = os.path.join(self.host_dir(), "hardware", "lscpu.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text if text is not None else self.LSCPU_JSON)
+        return path
+
+    def write_lscpu_txt(self, text=None):
+        path = os.path.join(self.host_dir(), "hardware", "lscpu.txt")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text if text is not None else self.LSCPU_TXT)
+        return path
+
+    def write_hsi_iommu(self, result="enabled"):
+        path = os.path.join(self.host_dir(), "bios", "fwupd-hsi.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            json.dump({"SecurityAttributes": [
+                {"AppstreamId": "org.fwupd.hsi.Iommu",
+                 "HsiResult": result}]}, fh)
+        return path
+
+    def write_hsi_iommu_txt(self, result="Enabled"):
+        path = os.path.join(self.host_dir(), "bios", "fwupd-hsi.txt")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write("\x1b[1mHSI:2!\x1b[0m\n"
+                     "\u2714 IOMMU:\x1b[32m\x1b[1m%s\x1b[0m\n" % result)
+        return path
+
+    def write_lspci_vmm(self, text=None):
+        path = os.path.join(self.host_dir(), "hardware", "lspci-vmm.txt")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text if text is not None else self.LSPCI_VMM)
+        return path
+
+    def cpu_inputs(self, lscpu=None, iommu="enabled", lspci=None):
+        """Every cpu section input, in a passing state."""
+        self.write_lscpu(lscpu)
+        self.write_hsi_iommu(iommu)
+        self.write_lspci_vmm(lspci)
+
     def run_report(self, policy=None, host=None):
         argv = ["report"]
         if host:
@@ -2507,7 +2591,7 @@ class ReportTest(FwauditTestCase):
         self.assertEqual(sorted(data["review"]), ["BuildId", "PhyAddr"])
         md = self._md()
         self.assertIn("## UEFI configuration — WARN", md)
-        self.assertIn("**WARN** (2): UEFI configuration, Secure Boot", md)
+        self.assertIn("**WARN** (3): UEFI configuration, Secure Boot, CPU", md)
         self.assertIn("### Unknown options", md)
         self.assertIn("- **BuildId**: `Off` (values not covered: `On`, `Off`)", md)
         self.assertIn("(freshly written by this run)", md)
@@ -2618,16 +2702,16 @@ class ReportTest(FwauditTestCase):
 
     # -- secure-boot section --------------------------------------------------
 
-    def test_secure_boot_all_pass_is_info(self):
+    def test_secure_boot_all_pass_is_success(self):
         run_cli(["init"], self._root)
         self.secure_boot_inputs()
         self.write_attrs()
         rc, out, err = self.run_report(self.fwsetup_policy())
         self.assertEqual(rc, 0, err)
         md = self._md()
-        self.assertIn("## Secure Boot — INFO", md)
-        self.assertIn("**INFO** (3): Audited machine, UEFI configuration, "
-                      "Secure Boot", md)
+        self.assertIn("## Secure Boot — SUCCESS", md)
+        self.assertIn("**SUCCESS** (1): Secure Boot", md)
+        self.assertIn("**INFO** (2): Audited machine, UEFI configuration", md)
         # factory keys: PK/KEK/db certificates, dbx as a bare count, and no
         # MOK store leaks into the report
         self.assertIn("- **PK**: `HP UEFI Secure Boot PK 2024`", md)
@@ -2676,7 +2760,7 @@ class ReportTest(FwauditTestCase):
         rc, out, err = self.run_report(self.fwsetup_policy())
         self.assertEqual(rc, 0, err)
         md = self._md()
-        self.assertIn("## Secure Boot — INFO", md)
+        self.assertIn("## Secure Boot — SUCCESS", md)
         self.assertIn("`UEFI secure boot` (fwupd-hsi.txt): `Enabled`", md)
 
     def test_secure_boot_bootctl_setup_mode_fails(self):
@@ -2752,7 +2836,7 @@ class ReportTest(FwauditTestCase):
                        "dbx_min_size": 31}, fh)
         rc, out, err = self.run_report(policy)
         self.assertEqual(rc, 0, err)
-        self.assertIn("## Secure Boot — INFO", self._md())
+        self.assertIn("## Secure Boot — SUCCESS", self._md())
 
     def test_secure_boot_dbx_no_success_fails(self):
         run_cli(["init"], self._root)
@@ -2773,6 +2857,103 @@ class ReportTest(FwauditTestCase):
         self.assertIn("## Secure Boot — WARN", md)
         self.assertIn("no `bios/factory_keys/summary.txt`", md)
         self.assertNotIn("## Secure Boot — FAIL", md)
+
+    # -- cpu section -----------------------------------------------------------
+
+    def test_cpu_all_pass_is_success(self):
+        run_cli(["init"], self._root)
+        self.cpu_inputs()
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## CPU — SUCCESS", md)
+        self.assertIn("**SUCCESS** (1): CPU", md)
+        self.assertIn("**INFO** (1): Audited machine", md)
+        self.assertIn("CPU virtualization (`hardware/lscpu.*`): **AMD-V**", md)
+        self.assertIn("`IOMMU` (org.fwupd.hsi.Iommu): `enabled` — IOMMU is "
+                      "**enabled**.", md)
+        # grouping: IOMMUGroup property from lspci -vmm, group 1 holds two
+        # devices, the ungrouped one comes last
+        self.assertIn("Devices by kernel IOMMU group "
+                      "(`hardware/lspci-vmm.txt`):", md)
+        self.assertIn("| 0 | `00:00.0` Host bridge: AMD Root Complex |", md)
+        self.assertIn(
+            "| 1 | `00:02.0` Host bridge: AMD Dummy<br>"
+            "`00:03.1` PCI bridge: AMD Tunnel |", md)
+        self.assertIn("| *no group* | `00:05.0` Host bridge: AMD Ungrouped |",
+                      md)
+        self.assertIn("All known vulnerabilities are mitigated.", md)
+
+    def test_cpu_iommu_disabled_fails(self):
+        run_cli(["init"], self._root)
+        self.cpu_inputs(iommu="disabled")
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## CPU — FAIL", md)
+        self.assertIn("expected `enabled`; IOMMU is **disabled**.", md)
+
+    def test_cpu_unmitigated_vuln_fails(self):
+        run_cli(["init"], self._root)
+        self.cpu_inputs(lscpu=json.dumps({"lscpu": [
+            {"field": "Virtualization:", "data": "AMD-V"},
+            {"field": "Vulnerability Meltdown:", "data": "Not affected"},
+            {"field": "Vulnerability Old microcode:", "data": "Vulnerable"}]}))
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## CPU — FAIL", md)
+        self.assertIn("**1 vulnerability not mitigated:**", md)
+        self.assertIn("- **Old microcode**: `Vulnerable`", md)
+
+    def test_cpu_mitigation_not_supported_fails(self):
+        # "Mitigation not supported" is not a working mitigation.
+        run_cli(["init"], self._root)
+        self.cpu_inputs(lscpu=json.dumps({"lscpu": [
+            {"field": "Virtualization:", "data": "VT-x"},
+            {"field": "Vulnerability Spec store bypass:", "data":
+             "Mitigation not supported"}]}))
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## CPU — FAIL", md)
+        self.assertIn("- **Spec store bypass**: `Mitigation not supported`",
+                      md)
+
+    def test_cpu_missing_inputs_warn(self):
+        run_cli(["init"], self._root)
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## CPU — WARN", md)
+        self.assertIn("virtualization support cannot be checked", md)
+        self.assertIn("the IOMMU state cannot be checked", md)
+        self.assertIn("CPU mitigations cannot be checked", md)
+
+    def test_cpu_lscpu_txt_fallback(self):
+        # Without lscpu.json the text dump carries the same fields.
+        run_cli(["init"], self._root)
+        self.cpu_inputs()
+        os.remove(os.path.join(self.host_dir(), "hardware", "lscpu.json"))
+        self.write_lscpu_txt()
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## CPU — SUCCESS", md)
+        self.assertIn("**AMD-V**", md)
+        self.assertIn("All known vulnerabilities are mitigated.", md)
+
+    def test_cpu_hsi_txt_fallback_iommu(self):
+        # The IOMMU result can also come from the ANSI-coloured text dump.
+        run_cli(["init"], self._root)
+        self.cpu_inputs()
+        os.remove(os.path.join(self.host_dir(), "bios", "fwupd-hsi.json"))
+        self.write_hsi_iommu_txt()
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## CPU — SUCCESS", md)
+        self.assertIn("`IOMMU` (fwupd-hsi.txt): `Enabled`", md)
 
     def test_report_policy_flag_and_env_override(self):
         run_cli(["init"], self._root)

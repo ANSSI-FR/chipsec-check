@@ -6,4 +6,4 @@ report header.  Unlike steps, sections are never run incrementally:
 ``fwaudit report`` runs the whole package in one shot.
 """
 
-from . import init, uefi_configuration, secure_boot  # noqa: F401  (registration side effect)
+from . import init, uefi_configuration, secure_boot, cpu  # noqa: F401  (registration side effect)

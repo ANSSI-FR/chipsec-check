@@ -272,9 +272,19 @@ dbx entries — no MOK store) and the custom keys from
 state: HSI reports `UEFI secure boot: enabled` by default (`fwupd-hsi.json`,
 else the `.txt`), `bootctl` reports `Secure Boot: enabled (user)` under the
 custom keys, and the largest accepted dbx-fill size (`bios/dbx-fill.txt`)
-meets the policy's `dbx_min_size` (default 31 KiB).  FAIL when any check
-fails; WARN when an input (a key summary, the HSI dump, bootctl, dbx-fill
-or the policy) is missing.
+meets the policy's `dbx_min_size` (default 31 KiB).  SUCCESS when all
+checks pass; WARN when an input (a key summary, the HSI dump, bootctl,
+dbx-fill or the policy) is missing; FAIL when any check fails.
+
+The **CPU** section checks virtualization (the lscpu `Virtualization` line
+— fwupd HSI does not report it), that HSI shows IOMMU `enabled` (with the
+`lspci -vmm` devices grouped by their `IOMMUGroup:` property as
+information), and that every kernel vulnerability reported by lscpu (the
+same `/sys/devices/system/cpu/vulnerabilities/*` report as `/proc/cpuinfo`)
+is `Not affected` or carries a working `Mitigation; …` — a `Vulnerable`,
+`Unknown` or `Mitigation not supported` status fails the section.  SUCCESS
+when everything passes; WARN when an input is missing so a check cannot be
+made.
 
 Must be run as root — `dmidecode` reads `/dev/mem` for the dumps, and the
 identity's `product_uuid` (`/sys/class/dmi/id/product_uuid`) is root-only

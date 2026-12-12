@@ -712,6 +712,7 @@ scripts/
       init.py       report header "Audited machine": identity (state/manifest.json)
       uefi_configuration.py  fwsetup check vs the fwaudit policy (fwupd bios/firmware-attributes.json, then bios/HpSetup.txt)
       secure_boot.py  enrolled keys + Secure Boot state + dbx capacity vs the policy
+      cpu.py  virtualization + IOMMU (HSI check, lspci groups) + CPU mitigations
   tests/
     test_fwaudit.py       CLI + state machine (fake dmidecode on PATH)
     test_fwaudit_dmi.py   slug / DmiInfo / read_dmi
@@ -814,8 +815,29 @@ must read `Secure Boot: enabled (user)` — out of Setup Mode under the
 custom keys; and the largest accepted size of `bios/dbx-fill.txt` must
 meet the fwaudit policy's `dbx_min_size` (KiB, default
 `DBX_MIN_SIZE_DEFAULT` = 31 — a `check-dbx-max-size` 63/127 reject is
-fine, a 31 success meets a 31 minimum).  WARN when any required input (a
+fine, a 31 success meets a 31 minimum).  SUCCESS when every check passes;
+WARN when any required input (a
 key summary, the HSI dump, bootctl, dbx-fill, or the policy) is missing.
+
+**`cpu`** checks virtualization, IOMMU and CPU mitigations.  The
+`Virtualization` line of `hardware/lscpu.json` (else `.txt`) — e.g.
+`AMD-V`/`VT-x`; fwupd HSI does not report virtualization in this version,
+so lscpu is the source and its absence WARNs rather than claiming
+support.  HSI must report `org.fwupd.hsi.Iommu` = `enabled`
+(`fwupd-hsi.json`, else the ANSI-coloured `.txt`); the per-device blocks
+of `hardware/lspci-vmm.txt` (`lspci -vmm`, key-value lines separated by a
+blank line) are shown grouped by their `IOMMUGroup:` property, devices
+without one grouped as `*no group*`.  Finally the `Vulnerability *` rows
+of the lscpu dump (the kernel's report from
+`/sys/devices/system/cpu/vulnerabilities/`, identical to the
+`vulnerabilities` section of `/proc/cpuinfo`) must each be
+`Not affected` or carry a working `Mitigation; …` — `Vulnerable`,
+`Unknown` and `Mitigation not supported` statuses FAIL the section.
+SUCCESS when every check passes; missing inputs WARN.
+
+The two check-bearing sections above (`secure-boot`, `cpu`) report
+**SUCCESS** on a clean machine (not INFO, which is reserved for the
+informational `init` header) — they can both FAIL legitimately.
 
 Layout (what a minimal report looks like):
 
@@ -852,8 +874,8 @@ Analysis of the fwaudit audit in `<dir>`, generated <ts> by fwaudit <v>.
 *firmware setup options vs the fwaudit policy.*
 ```
 
-Sections to come (each a module in `fw_audit/sections/`): HSI ≥ 3 with the
-failed tests when below, IOMMU enabled, …
+Sections to come (each a module in `fw_audit/sections/`): HSI report card
+with the failed tests when below HSI-3, …
 
 ## 8. Open decisions / notes
 

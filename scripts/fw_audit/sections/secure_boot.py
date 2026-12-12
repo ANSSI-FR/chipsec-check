@@ -18,7 +18,7 @@ Three checks drive the status, each *FAIL*ing when it does not hold:
   accepted must be at least the fwaudit policy's ``dbx_min_size``
   (default 31 KiB).
 
-Status: INFO when every check passes; WARN when a required input (a key
+Status: SUCCESS when every check passes; WARN when a required input (a key
 summary, the HSI dump, ``bootctl``, ``dbx-fill`` or the policy) is missing
 so a check cannot be made; FAIL when a check fails.
 """
@@ -30,7 +30,7 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 from ..policy import dbx_min_size, load_policy
-from ..report import FAIL, INFO, WARN, Report, SectionBody, register
+from ..report import FAIL, SUCCESS, WARN, Report, SectionBody, register
 
 #: The fwupd HSI attribute id for Secure Boot (must read ``enabled``).
 _HSI_SECURE_BOOT = "org.fwupd.hsi.Uefi.SecureBoot"
@@ -59,7 +59,7 @@ def secure_boot(report: Report) -> Tuple[str, SectionBody]:
     elif WARN in statuses:
         status = WARN
     else:
-        status = INFO
+        status = SUCCESS
     return status, lines
 
 
