@@ -1,4 +1,5 @@
 {
   "version": 1,
-  "fwsetup_policy": "fwsetup/"
+  "fwsetup_policy": "fwsetup/",
+  "dbx_min_size": 31
 }

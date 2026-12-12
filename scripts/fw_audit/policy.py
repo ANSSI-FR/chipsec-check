@@ -11,6 +11,9 @@ of the ``fwsetup check --policy`` flag the audit uses:
 values resolve against the fwaudit policy file's own directory, so the
 checkout layout ``scripts/policy/{fwaudit.json, fwsetup/default.json}``
 works whatever the current directory is.
+
+An optional ``dbx_min_size`` (integer KiB) sets the minimum dbx capacity
+the ``secure-boot`` report section requires (default 31 KiB).
 """
 
 from __future__ import annotations
@@ -30,6 +33,10 @@ INSTALLED_POLICY = "/etc/fwaudit/policy/fwaudit.json"
 #: Environment variable overriding the default (mirrors ``$FWAUDIT_ROOT``).
 POLICY_ENV = "FWAUDIT_POLICY"
 POLICY_VERSION = 1
+
+#: When ``dbx_min_size`` is absent from the policy, the required minimum dbx
+#: capacity in KiB (the unit the ``check-dbx-max-size`` step benchmarks).
+DBX_MIN_SIZE_DEFAULT = 31
 
 
 def resolve_policy(flag: Optional[str] = None,
@@ -75,3 +82,20 @@ def fwsetup_policy_path(policy_path: Path, data: dict) -> Path:
     if path.is_absolute():
         return path
     return (policy_path.parent / spec).resolve()
+
+
+def dbx_min_size(data: dict) -> int:
+    """The required minimum dbx capacity (KiB) the audit must accept.
+
+    Read from the policy's optional ``dbx_min_size`` (an integer number of
+    KiB, matching the ``check-dbx-max-size`` benchmark unit); absent, the
+    default is :data:`DBX_MIN_SIZE_DEFAULT`.
+    """
+    raw = data.get("dbx_min_size")
+    if raw is None:
+        return DBX_MIN_SIZE_DEFAULT
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        raise AuditError(
+            "dbx_min_size must be a non-negative integer number of KiB: %r"
+            % raw)
+    return raw

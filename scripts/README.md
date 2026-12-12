@@ -128,7 +128,9 @@ fwaudit report --policy FILE
                           # the checkout's policy/fwaudit.json, or the
                           # image-installed /etc/fwaudit/policy/fwaudit.json)
                           # — selects the fwsetup policy the UEFI
-                          # configuration section checks against
+                          # configuration section checks against, and sets
+                          # the Secure Boot section's required dbx size
+                          # (dbx_min_size, default 31 KiB)
 ```
 
 The output root defaults to `/srv` and can be overridden with the
@@ -262,6 +264,17 @@ differs from this run it may hold edits, so the run's fresh copy is saved
 as `<review>.new` and the report warns about the conflict.  It also prints
 the copy-pastable `fwsetup policy
 review`/`update` workflow per source (each source has its own review file).
+
+The **Secure Boot** section shows the enrolled key databases (PK, KEK and
+db certificates from `bios/factory_keys/summary.txt`, plus a bare count of
+dbx entries — no MOK store) and the custom keys from
+`bios/custom_keys/summary.txt`, then checks the machine's Secure Boot
+state: HSI reports `UEFI secure boot: enabled` by default (`fwupd-hsi.json`,
+else the `.txt`), `bootctl` reports `Secure Boot: enabled (user)` under the
+custom keys, and the largest accepted dbx-fill size (`bios/dbx-fill.txt`)
+meets the policy's `dbx_min_size` (default 31 KiB).  FAIL when any check
+fails; WARN when an input (a key summary, the HSI dump, bootctl, dbx-fill
+or the policy) is missing.
 
 Must be run as root — `dmidecode` reads `/dev/mem` for the dumps, and the
 identity's `product_uuid` (`/sys/class/dmi/id/product_uuid`) is root-only

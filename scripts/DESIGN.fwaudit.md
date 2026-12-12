@@ -711,6 +711,7 @@ scripts/
       __init__.py   imports section modules (registers them)
       init.py       report header "Audited machine": identity (state/manifest.json)
       uefi_configuration.py  fwsetup check vs the fwaudit policy (fwupd bios/firmware-attributes.json, then bios/HpSetup.txt)
+      secure_boot.py  enrolled keys + Secure Boot state + dbx capacity vs the policy
   tests/
     test_fwaudit.py       CLI + state machine (fake dmidecode on PATH)
     test_fwaudit_dmi.py   slug / DmiInfo / read_dmi
@@ -799,6 +800,23 @@ the sole `*.json` in a directory, or one command per candidate file — with
 a ``# choose one of the following commands …`` comment between the
 ``policy review`` line and the candidate list when several exist.
 
+**`secure-boot`** shows the key databases the audit booted with (PK, KEK
+and db certificates + a bare dbx entry count from
+`bios/factory_keys/summary.txt`, never the MOK store or the dbx contents)
+and the custom keys enrolled by the pivot (`bios/custom_keys/summary.txt`,
+same layout — its leading `Corrupted signature list` line is skipped).
+Three checks drive the status, each FAILing when it does not hold: the
+fwupd HSI dump (`bios/fwupd-hsi.json`, else the ANSI-coloured `.txt`)
+must report `org.fwupd.hsi.Uefi.SecureBoot` = `enabled` — Secure Boot was
+enforced by default; `bios/custom_keys/summary.txt` must list an enrolled
+PK and `bios/bootctl.txt` (recorded by `check-no-shim` after the pivot)
+must read `Secure Boot: enabled (user)` — out of Setup Mode under the
+custom keys; and the largest accepted size of `bios/dbx-fill.txt` must
+meet the fwaudit policy's `dbx_min_size` (KiB, default
+`DBX_MIN_SIZE_DEFAULT` = 31 — a `check-dbx-max-size` 63/127 reject is
+fine, a 31 success meets a 31 minimum).  WARN when any required input (a
+key summary, the HSI dump, bootctl, dbx-fill, or the policy) is missing.
+
 Layout (what a minimal report looks like):
 
 ```
@@ -835,7 +853,7 @@ Analysis of the fwaudit audit in `<dir>`, generated <ts> by fwaudit <v>.
 ```
 
 Sections to come (each a module in `fw_audit/sections/`): HSI ≥ 3 with the
-failed tests when below, IOMMU enabled, maximum dbx write size, …
+failed tests when below, IOMMU enabled, …
 
 ## 8. Open decisions / notes
 

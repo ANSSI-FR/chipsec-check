@@ -305,7 +305,7 @@ scripts/
     cli.py            # argparse dispatch
   fwsetup             # thin entry point -> uefi_policy.cli.main()
   policy/
-    fwaudit.json        # fwaudit policy: fwsetup_policy -> 'fwsetup/'
+    fwaudit.json        # fwaudit policy: fwsetup_policy -> 'fwsetup/', dbx_min_size
     fwsetup/
       default.json      # empty base fwsetup policy database
   tests/

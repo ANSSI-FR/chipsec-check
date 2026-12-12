@@ -2022,6 +2022,94 @@ class ReportTest(FwauditTestCase):
         """The single policy file the report's instructions will target."""
         return str((Path(policy).resolve().parent / "fwsetup" / "default.json"))
 
+    # -- secure-boot section fixtures -----------------------------------------
+
+    FACTORY_SUMMARY = (
+        "[MokListRT]\n"
+        "aaaa1111 fedoraca\n"
+        "[MokListXRT]\n"
+        "0000000000 (sha256)\n"
+        "[PK]\n"
+        "0b3a43009f HP UEFI Secure Boot PK 2024\n"
+        "[KEK]\n"
+        "86b01c99cd HP UEFI Secure Boot KEK 2024\n"
+        "459ab6fb5e Microsoft Corporation KEK 2K CA 2023\n"
+        "[db]\n"
+        "f6071c13ca HP UEFI Secure Boot DB 2017\n"
+        "3de68e3278 HP UEFI Secure Boot DB 2024\n"
+        "[dbx]\n"
+        "bff9b62b68 (sha256)\n"
+        "df793eb1e5 (sha256)\n")
+
+    CUSTOM_SUMMARY = (
+        "Corrupted signature list\n"     # mokutil noise before any section
+        "[MokListRT]\n"
+        "[MokListXRT]\n"
+        "[PK]\n"
+        "5a942f3f19 mkosi of kerneis\n"
+        "[KEK]\n"
+        "5a942f3f19 mkosi of kerneis\n"
+        "[db]\n"
+        "5a942f3f19 mkosi of kerneis\n"
+        "[dbx]\n")
+
+    HSI_JSON_ENABLED = ('{"SecurityAttributes": ['
+                        '{"AppstreamId": "org.fwupd.hsi.Uefi.SecureBoot", '
+                        '"HsiResult": "enabled"}]}')
+
+    BOOTCTL_USER = ("# bootctl status\nSystem:\n"
+                    "   Secure Boot: enabled (user)\n\n")
+
+    DBX_FILL_DEFAULT = ("3 success\n7 success\n15 success\n31 success\n"
+                        "63 fail apply\n127 fail apply\n")
+
+    def write_summary(self, where, text):
+        path = os.path.join(self.host_dir(), "bios", where, "summary.txt")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
+        return path
+
+    def write_hsi_json(self, text=None):
+        path = os.path.join(self.host_dir(), "bios", "fwupd-hsi.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text if text is not None else self.HSI_JSON_ENABLED)
+        return path
+
+    def write_hsi_txt(self, text=None):
+        path = os.path.join(self.host_dir(), "bios", "fwupd-hsi.txt")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text if text is not None
+                    else "\x1b[1mHSI:2!\x1b[0m\n"
+                         "\u2714 UEFI secure boot:\x1b[32m\x1b[1mEnabled\x1b[0m\n")
+        return path
+
+    def write_bootctl(self, text=None):
+        path = os.path.join(self.host_dir(), "bios", "bootctl.txt")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text if text is not None else self.BOOTCTL_USER)
+        return path
+
+    def write_dbx_fill(self, text=None):
+        path = os.path.join(self.host_dir(), "bios", "dbx-fill.txt")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text if text is not None else self.DBX_FILL_DEFAULT)
+        return path
+
+    def secure_boot_inputs(self, dbx_fill=None, hsi=None, bootctl=None,
+                           custom=None):
+        """Every secure-boot input, all in a passing state."""
+        self.write_summary("factory_keys", self.FACTORY_SUMMARY)
+        self.write_summary("custom_keys",
+                           custom if custom is not None else self.CUSTOM_SUMMARY)
+        self.write_hsi_json(hsi)
+        self.write_bootctl(bootctl)
+        self.write_dbx_fill(dbx_fill)
+
     def run_report(self, policy=None, host=None):
         argv = ["report"]
         if host:
@@ -2419,7 +2507,7 @@ class ReportTest(FwauditTestCase):
         self.assertEqual(sorted(data["review"]), ["BuildId", "PhyAddr"])
         md = self._md()
         self.assertIn("## UEFI configuration — WARN", md)
-        self.assertIn("**WARN** (1): UEFI configuration", md)
+        self.assertIn("**WARN** (2): UEFI configuration, Secure Boot", md)
         self.assertIn("### Unknown options", md)
         self.assertIn("- **BuildId**: `Off` (values not covered: `On`, `Off`)", md)
         self.assertIn("(freshly written by this run)", md)
@@ -2528,6 +2616,164 @@ class ReportTest(FwauditTestCase):
         self.assertIn("## UEFI configuration — FAIL", md)
         self.assertIn("`fwsetup check` failed (rc=1)", md)
 
+    # -- secure-boot section --------------------------------------------------
+
+    def test_secure_boot_all_pass_is_info(self):
+        run_cli(["init"], self._root)
+        self.secure_boot_inputs()
+        self.write_attrs()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Secure Boot — INFO", md)
+        self.assertIn("**INFO** (3): Audited machine, UEFI configuration, "
+                      "Secure Boot", md)
+        # factory keys: PK/KEK/db certificates, dbx as a bare count, and no
+        # MOK store leaks into the report
+        self.assertIn("- **PK**: `HP UEFI Secure Boot PK 2024`", md)
+        self.assertIn("- **dbx**: 2 entries", md)
+        self.assertNotIn("fedoraca", md)
+        # custom keys, HSI and dbx capacity all reported
+        self.assertIn("- **PK**: `mkosi of kerneis`", md)
+        self.assertIn("- **dbx**: 0 entries", md)
+        self.assertIn("`UEFI secure boot` (org.fwupd.hsi.Uefi.SecureBoot): "
+                      "`enabled` — Secure Boot is enforced by default.", md)
+        self.assertIn("`Secure Boot: enabled (user)`", md)
+        self.assertIn("accepted up to **31 KiB** of new entries (policy "
+                      "requires at least 31 KiB)", md)
+
+    def test_secure_boot_hsi_missing_attribute_warns(self):
+        # The HSI JSON exists but never tests Secure Boot: inconclusive.
+        run_cli(["init"], self._root)
+        self.secure_boot_inputs(hsi='{"SecurityAttributes": []}')
+        self.write_attrs()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Secure Boot — WARN", md)
+        self.assertIn("cannot be checked", md)
+
+    def test_secure_boot_hsi_disabled_value_fails(self):
+        run_cli(["init"], self._root)
+        self.secure_boot_inputs(
+            hsi='{"SecurityAttributes": [{"AppstreamId": '
+                '"org.fwupd.hsi.Uefi.SecureBoot", '
+                '"HsiResult": "disabled"}]}')
+        self.write_attrs()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Secure Boot — FAIL", md)
+        self.assertIn("was **not** enforced at boot", md)
+
+    def test_secure_boot_hsi_txt_fallback(self):
+        # With no JSON dump the ANSI-coloured text output is enough.
+        run_cli(["init"], self._root)
+        self.secure_boot_inputs(hsi=None)
+        os.remove(os.path.join(self.host_dir(), "bios", "fwupd-hsi.json"))
+        self.write_hsi_txt()
+        self.write_attrs()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Secure Boot — INFO", md)
+        self.assertIn("`UEFI secure boot` (fwupd-hsi.txt): `Enabled`", md)
+
+    def test_secure_boot_bootctl_setup_mode_fails(self):
+        # Still in Setup Mode: the custom-keys switch did not take.
+        run_cli(["init"], self._root)
+        self.secure_boot_inputs(
+            bootctl="# bootctl status\nSystem:\n"
+                    "   Secure Boot: enabled (setup)\n\n")
+        self.write_attrs()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Secure Boot — FAIL", md)
+        self.assertIn("expected `Secure Boot: enabled (user)`", md)
+
+    def test_secure_boot_bootctl_disabled_fails(self):
+        run_cli(["init"], self._root)
+        self.secure_boot_inputs(
+            bootctl="# bootctl status\nSystem:\n"
+                    "   Secure Boot: disabled\n\n")
+        self.write_attrs()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Secure Boot — FAIL", md)
+        self.assertIn("expected `Secure Boot: enabled (user)`", md)
+
+    def test_secure_boot_no_custom_pk_fails(self):
+        # The pivot wrote nothing: the custom summary exists but has no PK.
+        run_cli(["init"], self._root)
+        self.secure_boot_inputs(
+            custom="[MokListRT]\n[PK]\n[KEK]\n[db]\n[dbx]\n")
+        self.write_attrs()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Secure Boot — FAIL", md)
+        self.assertIn("lists **no PK**", md)
+
+    def test_secure_boot_dbx_below_policy_default_fails(self):
+        run_cli(["init"], self._root)
+        self.secure_boot_inputs(dbx_fill="3 success\n7 success\n15 success\n"
+                                          "31 fail apply\n")
+        self.write_attrs()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Secure Boot — FAIL", md)
+        self.assertIn("accepted at most **15 KiB**", md)
+        self.assertIn("below the policy-required **31 KiB**", md)
+
+    def test_secure_boot_dbx_respects_policy_field(self):
+        # dbx_min_size in the policy raises the bar and lowers it back.
+        run_cli(["init"], self._root)
+        d = os.path.join(self._root, "policy")
+        os.makedirs(os.path.join(d, "fwsetup"), exist_ok=True)
+        policy = os.path.join(d, "fwaudit.json")
+        with open(policy, "w") as fh:
+            json.dump({"version": 1, "fwsetup_policy": "fwsetup/",
+                       "dbx_min_size": 63}, fh)
+        with open(os.path.join(d, "fwsetup", "default.json"), "w") as fh:
+            json.dump({"version": 1, "policy": {}}, fh)
+        self.secure_boot_inputs()
+        self.write_attrs()
+        rc, out, err = self.run_report(policy)
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Secure Boot — FAIL", md)
+        self.assertIn("policy-required **63 KiB**", md)
+        # a lower bar the firmware meets passes the dbx check
+        with open(policy, "w") as fh:
+            json.dump({"version": 1, "fwsetup_policy": "fwsetup/",
+                       "dbx_min_size": 31}, fh)
+        rc, out, err = self.run_report(policy)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("## Secure Boot — INFO", self._md())
+
+    def test_secure_boot_dbx_no_success_fails(self):
+        run_cli(["init"], self._root)
+        self.secure_boot_inputs(dbx_fill="3 fail apply\n7 fail apply\n")
+        self.write_attrs()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Secure Boot — FAIL", md)
+        self.assertIn("records **no successful** dbx write", md)
+
+    def test_secure_boot_missing_inputs_warn(self):
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Secure Boot — WARN", md)
+        self.assertIn("no `bios/factory_keys/summary.txt`", md)
+        self.assertNotIn("## Secure Boot — FAIL", md)
+
     def test_report_policy_flag_and_env_override(self):
         run_cli(["init"], self._root)
         self.write_attrs()
@@ -2613,6 +2859,20 @@ class PolicyTest(unittest.TestCase):
                 load_policy(Path(self._policy_file(d, content)))
         with self.assertRaises(AuditError):
             load_policy(Path(os.path.join(d, "missing.json")))
+
+    def test_dbx_min_size_default_and_override(self):
+        from fw_audit.policy import DBX_MIN_SIZE_DEFAULT, dbx_min_size
+        from fw_audit.state import AuditError
+        # absent -> the documented default (at least 31 KiB)
+        self.assertEqual(dbx_min_size({"fwsetup_policy": "x"}), 31)
+        self.assertEqual(dbx_min_size({"fwsetup_policy": "x"}),
+                         DBX_MIN_SIZE_DEFAULT)
+        # a valid override is honoured; junk is rejected
+        self.assertEqual(dbx_min_size({"dbx_min_size": 63}), 63)
+        self.assertEqual(dbx_min_size({"dbx_min_size": 0}), 0)
+        for bad in ("31", 3.5, -1, True, "x"):
+            with self.assertRaises(AuditError):
+                dbx_min_size({"dbx_min_size": bad})
 
 
 class FactoryKeysTest(FwauditTestCase):
