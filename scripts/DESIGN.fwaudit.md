@@ -753,7 +753,11 @@ Sections return one of `INFO`/`SUCCESS`/`WARN`/`FAIL` and a markdown `body`
 the dashed module name) shown wherever the report displays the section — the
 summary and the `## …` heading; `init` renders as "Audited machine".  The
 summary groups every section by status
-at the top of the document, most pressing first (FAIL, WARN, SUCCESS, INFO).
+at the top of the document, most pressing first (FAIL, WARN, SUCCESS, INFO);
+each section name links to `#<section id>`, and every `## …` heading carries
+its id as a heading attribute (`## <title> — <status> {#<id>}`, e.g.
+`## Secure boot — SUCCESS {#secure-boot}`) so those links work whatever the
+title and status.
 `init` is `first=True`: the report header with the machine identity
 (`state/manifest.json`: DMI fields, CPU family, audit created/updated
 stamps, fwaudit version).  A broken section — one that raises, or returns
@@ -866,14 +870,14 @@ Analysis of the fwaudit audit in `<dir>`, generated <ts> by fwaudit <v>.
 
 **FAIL** (0)
 
-**WARN** (1): UEFI configuration
+**WARN** (1): [UEFI configuration](#uefi-configuration)
 
 **SUCCESS** (0)
 
-**INFO** (1): Audited machine
+**INFO** (1): [Audited machine](#init)
 
 ---
-## Audited machine — INFO
+## Audited machine — INFO {#init}
 
 *machine identity and audit context.*
 
@@ -885,7 +889,7 @@ Analysis of the fwaudit audit in `<dir>`, generated <ts> by fwaudit <v>.
 | ... |
 
 ---
-## UEFI configuration — …
+## UEFI configuration — … {#uefi-configuration}
 
 *firmware setup options vs the fwaudit policy.*
 ```

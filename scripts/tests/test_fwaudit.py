@@ -2274,9 +2274,12 @@ class ReportTest(FwauditTestCase):
         md = self._md()
         self.assertIn("# fwaudit report", md)
         self.assertIn("## Summary", md)
-        # grouped summary, init under INFO (informational, no failure mode)
-        self.assertIn("**INFO** (1): Audited machine", md)
+        # grouped summary, init under INFO (informational, no failure mode);
+        # the section names link to their anchored sections
+        self.assertIn("**INFO** (1): [Audited machine](#init)", md)
         self.assertIn("**FAIL** (0)", md)
+        # each section heading carries its id as a heading attribute
+        self.assertIn("## Audited machine — INFO {#init}", md)
         # the init section: "Audited machine" title, not the module name,
         # with the identity from state/manifest.json
         self.assertIn("## Audited machine — INFO", md)
@@ -2330,10 +2333,14 @@ class ReportTest(FwauditTestCase):
             ("collect-fwts", "FAIL", ["fwts failed"]),
             ("check-iommu", "INFO", ["iommu available"]),
         ])
-        self.assertIn("**FAIL** (1): collect-fwts", md)
-        self.assertIn("**WARN** (1): check-dbx-max-size", md)
-        self.assertIn("**SUCCESS** (1): Audited machine", md)
-        self.assertIn("**INFO** (1): check-iommu", md)
+        self.assertIn("**FAIL** (1): [collect-fwts](#collect-fwts)", md)
+        self.assertIn("**WARN** (1): [check-dbx-max-size](#check-dbx-max-size)",
+                      md)
+        self.assertIn("**SUCCESS** (1): [Audited machine](#init)", md)
+        self.assertIn("**INFO** (1): [check-iommu](#check-iommu)", md)
+        # each section heading carries its id as a heading attribute
+        self.assertIn("## collect-fwts — FAIL {#collect-fwts}", md)
+        self.assertIn("## Audited machine — SUCCESS {#init}", md)
         # worst-first: FAIL comes before WARN/SUCCESS/INFO
         self.assertLess(md.index("**FAIL**"), md.index("**WARN**"))
         self.assertLess(md.index("**WARN**"), md.index("**SUCCESS**"))
@@ -2353,9 +2360,9 @@ class ReportTest(FwauditTestCase):
         self.assertEqual(rc, 0, err)
         self.assertIn("report: boom: FAIL", err)
         md = self._md()
-        self.assertIn("**FAIL** (1): boom", md)
-        self.assertIn("**INFO** (1): Audited machine", md)
-        self.assertIn("## boom — FAIL", md)
+        self.assertIn("**FAIL** (1): [boom](#boom)", md)
+        self.assertIn("**INFO** (1): [Audited machine](#init)", md)
+        self.assertIn("## boom — FAIL {#boom}", md)
         self.assertIn("RuntimeError: synthetic boom", md)
 
     def test_section_unknown_status_fails_that_section(self):
@@ -2411,8 +2418,9 @@ class ReportTest(FwauditTestCase):
         md = self._md()
         self.assertIn("## Checked thing — SUCCESS", md)
         self.assertIn("## untitled — SUCCESS", md)
-        self.assertIn("**INFO** (1): Audited machine", md)
-        self.assertIn("**SUCCESS** (2): Checked thing, untitled", md)
+        self.assertIn("**INFO** (1): [Audited machine](#init)", md)
+        self.assertIn("**SUCCESS** (2): [Checked thing](#titled), "
+                      "[untitled](#untitled)", md)
 
     # -- uefi-configuration section ------------------------------------------
 
@@ -2423,7 +2431,8 @@ class ReportTest(FwauditTestCase):
         self.assertEqual(rc, 0, err)
         md = self._md()
         self.assertIn("## UEFI configuration — INFO", md)
-        self.assertIn("**INFO** (2): Audited machine, UEFI configuration", md)
+        self.assertIn("**INFO** (2): [Audited machine](#init), "
+                      "[UEFI configuration](#uefi-configuration)", md)
         self.assertNotIn("Policy violations", md)
         self.assertNotIn("Unknown options", md)
         self.assertFalse(os.path.exists(
@@ -2441,7 +2450,8 @@ class ReportTest(FwauditTestCase):
         self.assertIn("- **BootLocker**: `On`", md)
         self.assertIn("- **PhotoOnly**: `On`", md)
         self.assertIn("## UEFI configuration — FAIL", md)
-        self.assertIn("**FAIL** (1): UEFI configuration", md)
+        self.assertIn("**FAIL** (1): [UEFI configuration]"
+                      "(#uefi-configuration)", md)
 
     def test_uefi_config_violations_show_acceptable_values(self):
         # Violation lines name the policy-accepted values worth spelling out
@@ -2653,8 +2663,9 @@ class ReportTest(FwauditTestCase):
         self.assertEqual(sorted(data["review"]), ["BuildId", "PhyAddr"])
         md = self._md()
         self.assertIn("## UEFI configuration — WARN", md)
-        self.assertIn("**WARN** (4): UEFI configuration, Secure Boot, CPU, "
-                      "HSI", md)
+        self.assertIn("**WARN** (4): [UEFI configuration]"
+                      "(#uefi-configuration), [Secure Boot](#secure-boot), "
+                      "[CPU](#cpu), [HSI](#hsi)", md)
         self.assertIn("### Unknown options", md)
         self.assertIn("- **BuildId**: `Off` (values not covered: `On`, `Off`)", md)
         self.assertIn("(freshly written by this run)", md)
@@ -2773,8 +2784,9 @@ class ReportTest(FwauditTestCase):
         self.assertEqual(rc, 0, err)
         md = self._md()
         self.assertIn("## Secure Boot — SUCCESS", md)
-        self.assertIn("**SUCCESS** (1): Secure Boot", md)
-        self.assertIn("**INFO** (2): Audited machine, UEFI configuration", md)
+        self.assertIn("**SUCCESS** (1): [Secure Boot](#secure-boot)", md)
+        self.assertIn("**INFO** (2): [Audited machine](#init), "
+                      "[UEFI configuration](#uefi-configuration)", md)
         # factory keys: PK/KEK/db certificates, dbx as a bare count, and no
         # MOK store leaks into the report
         self.assertIn("- **PK**: `HP UEFI Secure Boot PK 2024`", md)
@@ -2930,8 +2942,8 @@ class ReportTest(FwauditTestCase):
         self.assertEqual(rc, 0, err)
         md = self._md()
         self.assertIn("## CPU — SUCCESS", md)
-        self.assertIn("**SUCCESS** (1): CPU", md)
-        self.assertIn("**INFO** (1): Audited machine", md)
+        self.assertIn("**SUCCESS** (1): [CPU](#cpu)", md)
+        self.assertIn("**INFO** (1): [Audited machine](#init)", md)
         self.assertIn("CPU virtualization (`hardware/lscpu.*`): **AMD-V**", md)
         self.assertIn("`IOMMU` (org.fwupd.hsi.Iommu): `enabled` — IOMMU is "
                       "**enabled**.", md)

@@ -10,9 +10,12 @@ Each section returns one of ``INFO``/``SUCCESS``/``WARN``/``FAIL`` plus a
 markdown body (a ``str`` or a list of lines).  Sections display under a
 ``title`` — in the summary and the ``## …`` heading — falling back to the
 dashed module name when no title is set.  A summary grouping every
-section by status sits at the top of the report, right after the title.
-A section that raises is rendered as a FAIL block with the error text —
-one broken section never kills the report.
+section by status sits at the top of the report, right after the title;
+each section name links to its section, and every section heading carries its
+id as a heading attribute (``## Audited machine — INFO {#init}``), which is
+what those links point at.  A section that raises is rendered as
+a FAIL block with the error text — one broken section never kills the
+report.
 
 Sections read the audit tree through the read-only :class:`Report` view:
 the ``state/manifest.json`` identity and any collected file below the
@@ -162,10 +165,16 @@ def run_sections(report: Report,
 
 def render_report(report: Report,
                   results: List[Tuple[str, str, List[str]]]) -> str:
-    """The full ``fwaudit-results.md`` document for ``results``."""
+    """The full ``fwaudit-results.md`` document for ``results``.
+
+    In the summary every section name is a link to its section's id; each
+    ``## …`` heading carries that id as a heading attribute
+    (``## <title> — <status> {#<id>}``), so the links have a stable target
+    whatever the title or status.
+    """
     grouped: Dict[str, List[str]] = {status: [] for status in STATUSES}
     for name, status, _body in results:
-        grouped[status].append(display_title(name))
+        grouped[status].append(name)
 
     out: List[str] = [
         "# fwaudit report",
@@ -180,12 +189,13 @@ def render_report(report: Report,
         names = grouped[status]
         out.append("**%s** (%d)%s" % (
             status, len(names),
-            ": " + ", ".join(names) if names else ""))
+            ": " + ", ".join("[%s](#%s)" % (display_title(name), name)
+                             for name in names) if names else ""))
         out.append("")
     for name, status, body in results:
         out.append("---")
         out.append("")
-        out.append("## %s — %s" % (display_title(name), status))
+        out.append("## %s — %s {#%s}" % (display_title(name), status, name))
         desc = SECTIONS.get(name)
         if desc is not None and desc.description:
             out.append("")
