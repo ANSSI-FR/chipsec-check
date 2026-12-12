@@ -715,6 +715,7 @@ scripts/
       cpu.py  virtualization + IOMMU (HSI check, lspci groups) + CPU mitigations
       hsi.py  recompute the fwupd HSI from fwupd-hsi.json vs hsi_level, sanity-check the text score
       firmware_image.py  FwHunt scan results of the dumped images (bios/fwhunt/*.txt or .txt): fail on "triggered" lines
+      chipsec.py  CHIPSEC hardening results (bios/chipsec.json or chipsec_v*.md): counts + fail/warn/unsupported
   tests/
     test_fwaudit.py       CLI + state machine (fake dmidecode on PATH)
     test_fwaudit_dmi.py   slug / DmiInfo / read_dmi
@@ -868,8 +869,20 @@ nothing trustworthy to report: WARN, including the reason (`ERROR check
 image path` — the dump did not land — or `No modules were found for
 scanning`).
 
+**`chipsec`** summarizes the CHIPSEC hardening assessment: the per-module
+results of `bios/chipsec.json` (the `collect-chipsec` step), or the
+historical per-version markdown `bios/chipsec_v*.md` (`# <bucket>:<count>`
+lines with `#### <module>` entries), yield the result-bucket counts shown
+as a table, and the Failed *and* warned/failed-to-run modules are listed.
+The transcript (`bios/chipsec.txt`, historically `chipsec.log`) is also
+checked for `Unknown Platform` / `Platform is not supported` — module
+results on an unsupported platform are unreliable.  Status: FAIL when any
+module FAILed; WARN when a module warned, failed to run (the `Error`
+bucket — results incomplete), or the platform is unsupported; SUCCESS
+otherwise.
+
 The check-bearing sections above (`secure-boot`, `cpu`, `hsi`,
-`firmware-image`) report
+`firmware-image`, `chipsec`) report
 **SUCCESS** on a clean machine (not INFO, which is reserved for the
 informational `init` header) — they can both FAIL legitimately.
 
@@ -909,9 +922,9 @@ Analysis of the fwaudit audit in `<dir>`, generated <ts> by fwaudit <v>.
 ```
 
 Sections to come (each a module in `fw_audit/sections/`): none currently
-drafted; the HSI report card, the IOMMU/dbx checks and the FwHunt firmware
-scans are now covered by the `hsi`, `cpu`, `secure-boot` and
-`firmware-image` sections above.
+drafted; the HSI report card, the IOMMU/dbx checks, the FwHunt firmware
+scans and the CHIPSEC results are now covered by the `hsi`, `cpu`,
+`secure-boot`, `firmware-image` and `chipsec` sections above.
 
 ## 8. Open decisions / notes
 

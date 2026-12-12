@@ -7,4 +7,4 @@ report header.  Unlike steps, sections are never run incrementally:
 """
 
 from . import (init, uefi_configuration, secure_boot, cpu, hsi,  # noqa: F401  (registration side effect)
-               firmware_image)
+               firmware_image, chipsec)

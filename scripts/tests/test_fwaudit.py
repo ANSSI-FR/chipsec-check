@@ -2663,10 +2663,10 @@ class ReportTest(FwauditTestCase):
         self.assertEqual(sorted(data["review"]), ["BuildId", "PhyAddr"])
         md = self._md()
         self.assertIn("## UEFI configuration — WARN", md)
-        self.assertIn("**WARN** (5): [UEFI configuration]"
+        self.assertIn("**WARN** (6): [UEFI configuration]"
                       "(#uefi-configuration), [Secure Boot](#secure-boot), "
                       "[CPU](#cpu), [HSI](#hsi), [Firmware image]"
-                      "(#firmware-image)", md)
+                      "(#firmware-image), [Chipsec](#chipsec)", md)
         self.assertIn("### Unknown options", md)
         self.assertIn("- **BuildId**: `Off` (values not covered: `On`, `Off`)", md)
         self.assertIn("(freshly written by this run)", md)
@@ -3239,6 +3239,138 @@ class ReportTest(FwauditTestCase):
         self.assertIn("spibios_16MB_vX.bin", md)
         self.assertIn("spibios_64MB_vX.bin", md)
         self.assertIn("**2** firmware images", md)
+
+    # -- chipsec section fixtures ----------------------------------------------
+
+    CHIPSEC_JSON_OK = json.dumps({
+        "chipsec.modules.common.bios_wp": {"result": "Passed"},
+        "chipsec.modules.common.ia32cfg": {"result": "Information"},
+        "chipsec.modules.common.smm": {"result": "NotApplicable"},
+    })
+
+    CHIPSEC_JSON_FAIL = json.dumps({
+        "chipsec.modules.common.bios_wp": {"result": "Passed"},
+        "chipsec.modules.common.spi_desc": {"result": "Failed"},
+    })
+
+    def write_chipsec_json(self, content=None):
+        path = os.path.join(self.host_dir(), "bios", "chipsec.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(content if content is not None else self.CHIPSEC_JSON_OK)
+        return path
+
+    def write_chipsec_md(self, content=None):
+        path = os.path.join(self.host_dir(), "bios",
+                            "chipsec_vX_Ver._01.00.00.md")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(content if content is not None else (
+                "# Passed:2\n"
+                "#### common.bios_wp\n"
+                "#### common.spi_desc\n"
+                "# Warning:1\n"
+                "#### common.remap\n"
+                "# NotApplicable:1\n"
+                "#### common.smm\n"))
+        return path
+
+    def write_chipsec_transcript(self, content=None, name="chipsec.txt"):
+        path = os.path.join(self.host_dir(), "bios", name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(content if content is not None else (
+                "[CHIPSEC] Platform is not supported (Unknown Platform: "
+                "synthetic)\n"))
+        return path
+
+    def test_chipsec_clean_success(self):
+        run_cli(["init"], self._root)
+        self.write_chipsec_json()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Chipsec — SUCCESS", md)
+        self.assertIn("| Passed | 1 |", md)
+        self.assertIn("| Information | 1 |", md)
+        self.assertIn("| **Total** | **3** |", md)
+        self.assertIn("No module FAILed.", md)
+
+    def test_chipsec_failed_fails(self):
+        run_cli(["init"], self._root)
+        self.write_chipsec_json(self.CHIPSEC_JSON_FAIL)
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Chipsec — FAIL", md)
+        self.assertIn("**1 module FAILed:**", md)
+        self.assertIn("- `chipsec.modules.common.spi_desc`", md)
+
+    def test_chipsec_warning_warns(self):
+        run_cli(["init"], self._root)
+        self.write_chipsec_json(json.dumps({
+            "chipsec.modules.common.bios_wp": {"result": "Warning"}}))
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Chipsec — WARN", md)
+        self.assertIn("**1 module warned or failed to run:**", md)
+
+    def test_chipsec_error_warns(self):
+        # a module that failed to run (the Error summary bucket) makes the
+        # results incomplete: a WARN, not a confirmed FAIL
+        run_cli(["init"], self._root)
+        self.write_chipsec_json(json.dumps({
+            "chipsec.modules.common.cpu.cpu_info": {"result": "Error"}}))
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Chipsec — WARN", md)
+        self.assertNotIn("## Chipsec — FAIL", md)
+
+    def test_chipsec_unsupported_platform_warns(self):
+        run_cli(["init"], self._root)
+        self.write_chipsec_json()
+        self.write_chipsec_transcript(
+            "ERROR: Unknown Platform: VID = 0x1022, DID = 0x14E8, "
+            "RID = 0x01, CPUID = 0xA70FC0\n")
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Chipsec — WARN", md)
+        self.assertIn("unsupported platform", md)
+        self.assertIn("VID = 0x1022", md)
+
+    def test_chipsec_markdown_summary_source(self):
+        # the historical chipsec_v*.md summary drives counts and status
+        run_cli(["init"], self._root)
+        self.write_chipsec_md()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Chipsec — WARN", md)
+        self.assertIn("| Warning | 1 |", md)
+        self.assertIn("- `common.remap`", md)
+
+    def test_chipsec_transcript_historical_log(self):
+        # a chipsec.log transcript counts as the unsupported-platform source
+        run_cli(["init"], self._root)
+        self.write_chipsec_json()
+        self.write_chipsec_transcript(
+            "ERROR: Unknown Platform: VID = 0x1022\n", name="chipsec.log")
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Chipsec — WARN", md)
+        self.assertIn("VID = 0x1022", md)
+
+    def test_chipsec_missing_warns(self):
+        run_cli(["init"], self._root)
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Chipsec — WARN", md)
+        self.assertIn("cannot be summarized", md)
 
 
 class PolicyTest(unittest.TestCase):
