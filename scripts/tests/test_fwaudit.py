@@ -1898,11 +1898,12 @@ class ReportTest(FwauditTestCase):
         md = self._md()
         self.assertIn("# fwaudit report", md)
         self.assertIn("## Summary", md)
-        # grouped summary, init under SUCCESS
-        self.assertIn("**INFO** (1): init", md)
+        # grouped summary, init under INFO (informational, no failure mode)
+        self.assertIn("**INFO** (1): Audited machine", md)
         self.assertIn("**FAIL** (0)", md)
-        # the init section: identity from state/manifest.json
-        self.assertIn("## init — INFO", md)
+        # the init section: "Audited machine" title, not the module name,
+        # with the identity from state/manifest.json
+        self.assertIn("## Audited machine — INFO", md)
         self.assertIn("**LENOVO 20UGS45F00**", md)
         self.assertIn("ThinkPad X13 Gen 1", md)     # system version
         self.assertIn("R1CET85W(1.54)", md)         # bios version
@@ -1955,7 +1956,7 @@ class ReportTest(FwauditTestCase):
         ])
         self.assertIn("**FAIL** (1): collect-fwts", md)
         self.assertIn("**WARN** (1): check-dbx-max-size", md)
-        self.assertIn("**SUCCESS** (1): init", md)
+        self.assertIn("**SUCCESS** (1): Audited machine", md)
         self.assertIn("**INFO** (1): check-iommu", md)
         # worst-first: FAIL comes before WARN/SUCCESS/INFO
         self.assertLess(md.index("**FAIL**"), md.index("**WARN**"))
@@ -1977,7 +1978,7 @@ class ReportTest(FwauditTestCase):
         self.assertIn("report: boom: FAIL", err)
         md = self._md()
         self.assertIn("**FAIL** (1): boom", md)
-        self.assertIn("**INFO** (1): init", md)
+        self.assertIn("**INFO** (1): Audited machine", md)
         self.assertIn("## boom — FAIL", md)
         self.assertIn("RuntimeError: synthetic boom", md)
 
@@ -2012,6 +2013,30 @@ class ReportTest(FwauditTestCase):
         md = self._md()
         self.assertIn("by fwaudit %s." % fw_audit_version, md)
         self.assertIn("| fwaudit (audit run) | 9.9.9 |", md)
+
+    def test_section_title_is_used_in_heading_and_summary(self):
+        # a title replaces the dashed module name wherever the section is
+        # displayed (summary and heading); without one, the name remains.
+        def titled(rep):
+            return "SUCCESS", "ok"
+
+        def untitled(rep):
+            return "SUCCESS", "ok"
+
+        report_mod.SECTIONS["titled"] = report_mod.Section(
+            name="titled", func=titled, title="Checked thing")
+        report_mod.SECTIONS["untitled"] = report_mod.Section(
+            name="untitled", func=untitled)
+        self.addCleanup(_pop_section, "titled")
+        self.addCleanup(_pop_section, "untitled")
+        run_cli(["init"], self._root)
+        rc, out, err = run_cli(["report"], self._root)
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Checked thing — SUCCESS", md)
+        self.assertIn("## untitled — SUCCESS", md)
+        self.assertIn("**INFO** (1): Audited machine", md)
+        self.assertIn("**SUCCESS** (2): Checked thing, untitled", md)
 
 
 class FactoryKeysTest(FwauditTestCase):

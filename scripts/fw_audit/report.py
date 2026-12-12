@@ -7,7 +7,9 @@ runs every section once (registration order, ``init`` first), then renders
 a single ``fwaudit-results.md`` at the root of that directory.
 
 Each section returns one of ``INFO``/``SUCCESS``/``WARN``/``FAIL`` plus a
-markdown body (a ``str`` or a list of lines).  A summary grouping every
+markdown body (a ``str`` or a list of lines).  Sections display under a
+``title`` — in the summary and the ``## …`` heading — falling back to the
+dashed module name when no title is set.  A summary grouping every
 section by status sits at the top of the report, right after the title.
 A section that raises is rendered as a FAIL block with the error text —
 one broken section never kills the report.
@@ -47,12 +49,18 @@ class Section:
     name: str
     func: Callable[["Report"], Tuple[str, SectionBody]]
     description: str = ""
+    #: human-readable report heading; falls back to the dashed name.
+    title: Optional[str] = None
     #: always the report header, whatever the registration order.
     first: bool = False
 
 
-def register(*, description: str = "", first: bool = False) -> Callable:
-    """Register a report section; the section name is the dashed function name."""
+def register(*, description: str = "",
+             title: Optional[str] = None,
+             first: bool = False) -> Callable:
+    """Register a report section; ``title`` is the heading shown in the
+    report (``## <title> — <status>`` and in the summary), falling back to
+    the dashed function name."""
 
     def deco(func: Callable[["Report"], Tuple[str, SectionBody]]
              ) -> Callable[["Report"], Tuple[str, SectionBody]]:
@@ -60,10 +68,18 @@ def register(*, description: str = "", first: bool = False) -> Callable:
         if name in SECTIONS:
             raise ValueError("duplicate section %r" % name)
         SECTIONS[name] = Section(name=name, func=func, description=description,
-                                 first=first)
+                                 title=title, first=first)
         return func
 
     return deco
+
+
+def display_title(name: str) -> str:
+    """The section's report heading: its ``title``, or the dashed name."""
+    sec = SECTIONS.get(name)
+    if sec is not None and sec.title:
+        return sec.title
+    return name
 
 
 def ordered_sections() -> List[Section]:
@@ -146,7 +162,7 @@ def render_report(report: Report,
     """The full ``fwaudit-results.md`` document for ``results``."""
     grouped: Dict[str, List[str]] = {status: [] for status in STATUSES}
     for name, status, _body in results:
-        grouped[status].append(name)
+        grouped[status].append(display_title(name))
 
     out: List[str] = [
         "# fwaudit report",
@@ -166,7 +182,7 @@ def render_report(report: Report,
     for name, status, body in results:
         out.append("---")
         out.append("")
-        out.append("## %s — %s" % (name, status))
+        out.append("## %s — %s" % (display_title(name), status))
         desc = SECTIONS.get(name)
         if desc is not None and desc.description:
             out.append("")

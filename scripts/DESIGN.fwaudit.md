@@ -708,7 +708,7 @@ scripts/
       collect_system_logs_after.py  audit-end snapshot + journal window
     sections/
       __init__.py   imports section modules (registers them)
-      init.py       report header: machine identity (state/manifest.json)
+      init.py       report header "Audited machine": identity (state/manifest.json)
   tests/
     test_fwaudit.py       CLI + state machine (fake dmidecode on PATH)
     test_fwaudit_dmi.py   slug / DmiInfo / read_dmi
@@ -741,7 +741,10 @@ A report section is a plain function `func(report) -> (status, body)`,
 registered by dropping a module into `fw_audit/sections/` that imports
 `register` from `fw_audit.report` — the same pattern as a step module.
 Sections return one of `INFO`/`SUCCESS`/`WARN`/`FAIL` and a markdown `body`
-(a `str` or a list of lines).  The summary groups every section by status
+(a `str` or a list of lines).  Each section also carries a `title` (default:
+the dashed module name) shown wherever the report displays the section — the
+summary and the `## …` heading; `init` renders as "Audited machine".  The
+summary groups every section by status
 at the top of the document, most pressing first (FAIL, WARN, SUCCESS, INFO).
 `init` is `first=True`: the report header with the machine identity
 (`state/manifest.json`: DMI fields, CPU family, audit created/updated
@@ -764,10 +767,10 @@ Analysis of the fwaudit audit in `<dir>`, generated <ts> by fwaudit <v>.
 
 **SUCCESS** (0)
 
-**INFO** (1): init
+**INFO** (1): Audited machine
 
 ---
-## init — INFO
+## Audited machine — INFO
 
 *machine identity and audit context.*
 

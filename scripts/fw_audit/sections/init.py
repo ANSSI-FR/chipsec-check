@@ -18,7 +18,8 @@ def _field(dmi: dict, name: str, default: str = "unknown") -> str:
     return value or default
 
 
-@register(description="machine identity and audit context", first=True)
+@register(description="machine identity and audit context", title="Audited machine",
+          first=True)
 def init(report: Report) -> Tuple[str, SectionBody]:
     dmi = report.manifest.get("dmi") or {}
     cpu = report.manifest.get("cpu") or {}
