@@ -339,14 +339,20 @@ FAKE_FWSETUP = """#!/bin/sh
 # option names) seed the report; FAKE_FWSETUP_UNKNOWN_VALUE adds uncovered
 # values; FAKE_FWSETUP_OK sets the OK count.  FAKE_FWSETUP_ACCEPTABLE
 # ('Name=val1,val2|Name2=…') attaches acceptable values to violation lines.
-# When --review is passed and unknowns exist, a small review file is written
-# there (the real tool refuses to overwrite one).  FAKE_FWSETUP_RC forces a
-# failing exit; FAKE_FWSETUP_ARGS records the argv in a file for assertions.
+# The *_HPSETUP variants override those for a HpSetup.txt input, so the two
+# analyzed sources can carry different violations/unknowns (for subset
+# collapse tests).  When --review is passed and unknowns exist, a small
+# review file is written there (the real tool refuses to overwrite one).
+# FAKE_FWSETUP_RC forces a failing exit; FAKE_FWSETUP_ARGS appends each
+# invocation's argv to a file (prefixed with '# check' per run) for
+# assertions.
 if [ -n "$FAKE_FWSETUP_ARGS" ]; then
-  printf '%s\\n' "$@" > "$FAKE_FWSETUP_ARGS"
+  printf '# check\\n' >> "$FAKE_FWSETUP_ARGS"
+  printf '%s\\n' "$@" >> "$FAKE_FWSETUP_ARGS"
 fi
 [ "$1" = "check" ] || { echo "fake fwsetup: expected 'check'" >&2; exit 2; }
 shift
+input="$1"
 review=
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -355,8 +361,17 @@ while [ "$#" -gt 0 ]; do
     *) shift ;;
   esac
 done
-violations="${FAKE_FWSETUP_VIOLATIONS:-}"
-unknowns="${FAKE_FWSETUP_UNKNOWN:-}"
+case "$input" in
+  *HpSetup*) is_hpsetup=1 ;;
+  *) is_hpsetup=0 ;;
+esac
+if [ "$is_hpsetup" -eq 1 ]; then
+  violations="${FAKE_FWSETUP_VIOLATIONS_HPSETUP:-${FAKE_FWSETUP_VIOLATIONS:-}}"
+  unknowns="${FAKE_FWSETUP_UNKNOWN_HPSETUP:-${FAKE_FWSETUP_UNKNOWN:-}}"
+else
+  violations="${FAKE_FWSETUP_VIOLATIONS:-}"
+  unknowns="${FAKE_FWSETUP_UNKNOWN:-}"
+fi
 nv=0; for o in $violations; do nv=$((nv+1)); done
 nu=0; for o in $unknowns; do nu=$((nu+1)); done
 nuu="${FAKE_FWSETUP_UNKNOWN_VALUE:-0}"
@@ -2217,22 +2232,168 @@ class ReportTest(FwauditTestCase):
         self.assertIn("- **BootLocker**: `On`", self._md())
         self.assertNotIn("(acceptable:", self._md())
 
-    def test_uefi_config_prefers_hpsetup_over_fwupd_dump(self):
-        # When both dumps are present the HP setup report wins, and the
-        # report states which source it analyzed (and with which format).
+    def test_uefi_config_both_sources_one_section_fwupd_first(self):
+        # When both dumps are present they are analyzed under one section
+        # heading, the fwupdmgr version first, each source named in its block,
+        # with violations sorted alphabetically.
         run_cli(["init"], self._root)
+        attrs = self.write_attrs()
         hpsetup = self.write_hpsetup()
-        self.write_attrs()
+        self.fake_env("FAKE_FWSETUP_VIOLATIONS", "BootLocker Zebra Apple")
         args = self.fwsetup_args()
         rc, out, err = self.run_report(self.fwsetup_policy())
         self.assertEqual(rc, 0, err)
         md = self._md()
-        self.assertIn("Analyzed `%s`" % hpsetup, md)
-        self.assertIn("## UEFI configuration — INFO", md)
+        self.assertEqual(md.count("## UEFI configuration"), 1)
+        self.assertIn("## UEFI configuration — FAIL", md)
+        # both blocks, fwupdmgr version first
+        self.assertLess(md.index("### firmware-attributes.json"),
+                        md.index("### HpSetup.txt"))
+        self.assertLess(
+            md.index("Analyzed `%s`" % attrs),
+            md.index("Analyzed `%s`" % hpsetup))
+        self.assertEqual(md.count("| VIOLATION | 3 |"), 2)
+        # sorted violations (Apple < BootLocker < Zebra)
+        apple = md.index("- **Apple**: `On`")
+        locker = md.index("- **BootLocker**: `On`")
+        zebra = md.index("- **Zebra**: `On`")
+        self.assertLess(apple, locker)
+        self.assertLess(locker, zebra)
+        # identical violations need listing once: the HP block says
+        # "*same as above*" instead of repeating the list
+        self.assertEqual(md.count("- **Apple**: `On`"), 1)
+        self.assertEqual(md.count("*same as above*"), 1)
+        self.assertIn("*same as above*", md.split("### HpSetup.txt")[1])
+        # each source invoked with its own format
         argv = self.read_fwsetup_args(args)
+        self.assertIn(attrs, argv)
         self.assertIn(hpsetup, argv)
+        self.assertIn("fwupd-json", argv)
         self.assertIn("hp-setup", argv)
-        self.assertNotIn("firmware-attributes.json", argv)
+
+    def test_uefi_config_hpsetup_violations_subset_collapses(self):
+        # HpSetup.txt violations being a subset of the fwupdmgr ones show as
+        # "*subset of above*" rather than a repeated list.
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        self.write_hpsetup()
+        self.fake_env("FAKE_FWSETUP_VIOLATIONS", "BootLocker Zebra Apple")
+        self.fake_env("FAKE_FWSETUP_VIOLATIONS_HPSETUP", "BootLocker")
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertEqual(md.count("- **Apple**: `On`"), 1)   # fwupd block only
+        self.assertEqual(md.count("- **BootLocker**: `On`"), 1)
+        self.assertEqual(md.count("- **Zebra**: `On`"), 1)
+        self.assertEqual(md.count("*subset of above*"), 1)
+        self.assertIn("*subset of above*", md.split("### HpSetup.txt")[1])
+
+    def test_uefi_config_hpsetup_violations_not_a_subset_lists_all(self):
+        # A violation present in HpSetup.txt but not in the fwupdmgr dump
+        # keeps both full lists (no collapse).
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        self.write_hpsetup()
+        self.fake_env("FAKE_FWSETUP_VIOLATIONS", "BootLocker")
+        self.fake_env("FAKE_FWSETUP_VIOLATIONS_HPSETUP", "BootLocker Zebra")
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        # BootLocker is reported by both sources; Zebra only by HpSetup.txt
+        self.assertEqual(md.count("- **BootLocker**: `On`"), 2)
+        self.assertEqual(md.count("- **Zebra**: `On`"), 1)
+        self.assertNotIn("*subset of above*", md)
+        self.assertNotIn("*same as above*", md)
+
+    def test_uefi_config_both_sources_unknowns_get_own_review(self):
+        # With both sources present each unknown-producing source writes its
+        # own review file (fwupdmgr / hpsetup variants), so the unknowns of
+        # both are listed and mergeable without clobbering each other.
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        self.write_hpsetup()
+        self.fake_env("FAKE_FWSETUP_UNKNOWN", "BuildId PhyAddr")
+        policy = self.fwsetup_policy()
+        rc, out, err = self.run_report(policy)
+        self.assertEqual(rc, 0, err)
+        review_fwupd = os.path.join(self.host_dir(),
+                                    "fwsetup-review-fwupdmgr.json")
+        review_hpsetup = os.path.join(self.host_dir(),
+                                      "fwsetup-review-hpsetup.json")
+        self.assertTrue(os.path.exists(review_fwupd))
+        self.assertTrue(os.path.exists(review_hpsetup))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "fwsetup-review.json")))
+        md = self._md()
+        self.assertIn("## UEFI configuration — WARN", md)
+        self.assertEqual(md.count("### Unknown options"), 2)
+        # each source has its own review file, so each block also carries its
+        # own review/merge workflow
+        self.assertEqual(md.count("### Review the unknown options"), 2)
+        self.assertNotIn("*subset of above*", md)
+        self.assertIn("fwsetup policy review --review %s" % review_fwupd, md)
+        self.assertIn("fwsetup policy review --review %s" % review_hpsetup,
+                      md)
+        self.assertIn("fwsetup policy update --review %s --policy %s --backup"
+                      % (review_fwupd, self.fwsetup_update_target(policy)), md)
+        self.assertIn("fwsetup policy update --review %s --policy %s --backup"
+                      % (review_hpsetup, self.fwsetup_update_target(policy)),
+                      md)
+
+    def test_uefi_config_hpsetup_unknowns_subset_collapses(self):
+        # HpSetup.txt unknowns being a subset of the fwupdmgr ones show as
+        # "*subset of above*" (and both sources still get their own review).
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        self.write_hpsetup()
+        self.fake_env("FAKE_FWSETUP_UNKNOWN", "BuildId PhyAddr")
+        self.fake_env("FAKE_FWSETUP_UNKNOWN_HPSETUP", "BuildId")
+        policy = self.fwsetup_policy()
+        rc, out, err = self.run_report(policy)
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        # fwupd block lists both; the HP block collapses its one unknown
+        self.assertEqual(md.count("- **BuildId**: `Off`"), 1)
+        self.assertEqual(md.count("- **PhyAddr**: `Off`"), 1)
+        self.assertEqual(md.count("*subset of above*"), 1)
+        self.assertIn("*subset of above*", md.split("### HpSetup.txt")[1])
+        # each source still wrote its own review file, and the report
+        # carries each source's own review/merge workflow
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "fwsetup-review-fwupdmgr.json")))
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "fwsetup-review-hpsetup.json")))
+        self.assertEqual(md.count("### Review the unknown options"), 2)
+
+    def test_uefi_config_multiple_policy_files_note_between_commands(self):
+        # A policy directory with several candidates produces one update
+        # command per file, with a "choose one" comment between 'policy
+        # review' and the 'policy update' list.
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        d = os.path.join(self._root, "policy")
+        os.makedirs(os.path.join(d, "fwsetup"), exist_ok=True)
+        with open(os.path.join(d, "fwaudit.json"), "w") as fh:
+            json.dump({"version": 1, "fwsetup_policy": "fwsetup/"}, fh)
+        for name in ("a.json", "b.json"):
+            with open(os.path.join(d, "fwsetup", name), "w") as fh:
+                json.dump({"version": 1, "policy": {}}, fh)
+        policy = os.path.join(d, "fwaudit.json")
+        self.fake_env("FAKE_FWSETUP_UNKNOWN", "BuildId")
+        rc, out, err = self.run_report(policy)
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        review = os.path.join(self.host_dir(), "fwsetup-review.json")
+        comment = "# choose one of the following commands to merge reviews " \
+                  "into the appropriate policy"
+        update_a = "fwsetup policy update --review %s --policy %s --backup" \
+                   % (review, os.path.join(d, "fwsetup", "a.json"))
+        update_b = "fwsetup policy update --review %s --policy %s --backup" \
+                   % (review, os.path.join(d, "fwsetup", "b.json"))
+        order = [md.index(x) for x in (
+            "fwsetup policy review --review %s" % review, comment,
+            update_a, update_b)]
+        self.assertEqual(order, sorted(order))
 
     def test_uefi_config_hpsetup_without_fwupd_dump(self):
         # The HP report alone is enough: no fwupd attributes dump required.
@@ -2267,7 +2428,10 @@ class ReportTest(FwauditTestCase):
             "fwsetup policy update --review %s --policy %s --backup"
             % (review, self.fwsetup_update_target(policy)), md)
 
-    def test_uefi_config_existing_review_not_clobbered(self):
+    def test_uefi_config_existing_review_conflict_saves_new(self):
+        # An existing review file that no longer matches this run is never
+        # clobbered: the run's fresh copy goes to <review>.new, the report
+        # still lists the unknown options, and warns about the conflict.
         run_cli(["init"], self._root)
         self.write_attrs()
         review = os.path.join(self.host_dir(), "fwsetup-review.json")
@@ -2278,12 +2442,50 @@ class ReportTest(FwauditTestCase):
         args = self.fwsetup_args()
         rc, out, err = self.run_report(self.fwsetup_policy())
         self.assertEqual(rc, 0, err)
-        # the untouched sentinel: fwsetup must not have been re-run with --review
+        # the user's review is preserved verbatim
         with open(review) as fh:
             self.assertEqual(fh.read(), sentinel)
-        self.assertNotIn("--review", self.read_fwsetup_args(args))
+        # this run's review is saved separately, not over the user's file
+        new_review = review + ".new"
+        self.assertTrue(os.path.exists(new_review))
+        with open(new_review) as fh:
+            data = json.load(fh)
+        self.assertEqual(list(data["review"]), ["BuildId"])
+        # fwsetup wrote to a scratch file; the editable review was untouched
+        argv = self.read_fwsetup_args(args)
+        self.assertIn("--review", argv)
+        self.assertTrue(argv[argv.index("--review") + 1].endswith(".tmp"))
+        self.assertNotEqual(argv[argv.index("--review") + 1], review)
         md = self._md()
-        self.assertIn("A review file already exists at `%s`" % review, md)
+        # the unknown listing is still present even though a review existed
+        self.assertIn("### Unknown options", md)
+        self.assertIn("- **BuildId**: `Off` (values not covered: `On`, `Off`)", md)
+        self.assertIn("saved as `%s` instead" % new_review, md)
+        self.assertIn("## UEFI configuration — WARN", md)
+
+    def test_uefi_config_existing_review_unchanged_skips_copy(self):
+        # When the on-disk review already equals this run's decisions, the
+        # copy is skipped (no .new, no clobbering) and the report lists the
+        # unknowns with the "already covered" guidance.
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        review = os.path.join(self.host_dir(), "fwsetup-review.json")
+        pre = ('{"version": 1, "review": {"BuildId": {"current": "Off", '
+               '"unknown": ["On", "Off"]}}}\n')
+        with open(review, "w") as fh:
+            fh.write(pre)
+        self.fake_env("FAKE_FWSETUP_UNKNOWN", "BuildId")
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        with open(review) as fh:
+            self.assertEqual(json.load(fh), json.loads(pre))
+        self.assertFalse(os.path.exists(review + ".new"))
+        md = self._md()
+        self.assertIn("### Unknown options", md)
+        self.assertIn("- **BuildId**: `Off` (values not covered: `On`, `Off`)", md)
+        self.assertIn("A review file already exists at `%s` and already "
+                      "covers these options" % review, md)
+        self.assertNotIn("freshly written by this run", md)
         self.assertIn("## UEFI configuration — WARN", md)
 
     def test_uefi_config_missing_dump_warns(self):

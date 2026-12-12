@@ -237,20 +237,31 @@ version recorded in the manifest when the audit ran (they can differ, e.g.
 regenerating an older audit's report with a newer fwaudit).
 Each section is a module in `fw_audit/sections/` decorated with
 `@register` — the same pattern as steps.  The **UEFI configuration**
-section runs `fwsetup check` on the collected configuration dump — the HP
-setup report `bios/HpSetup.txt` when present (the `collect-hp-attributes`
-step), otherwise the `collect-fwupd` dump `bios/firmware-attributes.json`
-(`fwupdmgr get-bios-settings --json`) — against the fwsetup policy selected
+section runs `fwsetup check` on every collected configuration dump under a
+single section heading — the fwupdmgr version
+`bios/firmware-attributes.json` (`collect-fwupd`) first, then the HP setup
+report `bios/HpSetup.txt` (`collect-hp-attributes`) when present — against
+the fwsetup policy selected
 by the fwaudit policy file
 (`--policy`, default `policy/fwaudit.json` from the checkout, or the
 image-installed `/etc/fwaudit/policy/fwaudit.json`, whose `fwsetup_policy`
 points at `policy/fwsetup/`).  The analyzed file and its format are named in
-the report.  It fails on policy violations (each listing the policy-accepted
+the report, and violation/unknown options are sorted alphabetically in each
+source's block so the two can be compared; when the second source's
+violations (or unknowns) are covered by the first's, its listing collapses
+to `*same as above*` / `*subset of above*` instead of repeating them.
+It fails on policy violations
+(each listing the policy-accepted
 values worth spelling out — self-evident enable/disable-style booleans like
 `Enable`/`Disable`/`Yes`/`No` are skipped), warns on options the
-policy does not cover (writing `fwsetup-review.json` at the audit root for
-manual review), and prints the copy-pastable `fwsetup policy
-review`/`update` workflow.
+policy does not cover (always listing them in the report, and writing one
+`fwsetup-review.json` per source — the
+`fwsetup-review-fwupdmgr.json`/`fwsetup-review-hpsetup.json` variants when
+both are analyzed).  An existing review file is never clobbered: if it
+differs from this run it may hold edits, so the run's fresh copy is saved
+as `<review>.new` and the report warns about the conflict.  It also prints
+the copy-pastable `fwsetup policy
+review`/`update` workflow per source (each source has its own review file).
 
 Must be run as root — `dmidecode` reads `/dev/mem` for the dumps, and the
 identity's `product_uuid` (`/sys/class/dmi/id/product_uuid`) is root-only

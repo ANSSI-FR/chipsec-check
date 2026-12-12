@@ -710,7 +710,7 @@ scripts/
     sections/
       __init__.py   imports section modules (registers them)
       init.py       report header "Audited machine": identity (state/manifest.json)
-      uefi_configuration.py  fwsetup check vs the fwaudit policy (bios/HpSetup.txt, else bios/firmware-attributes.json)
+      uefi_configuration.py  fwsetup check vs the fwaudit policy (fwupd bios/firmware-attributes.json, then bios/HpSetup.txt)
   tests/
     test_fwaudit.py       CLI + state machine (fake dmidecode on PATH)
     test_fwaudit_dmi.py   slug / DmiInfo / read_dmi
@@ -738,7 +738,9 @@ reach the files through the `Report` view (`host_dir`, `manifest`,
 `path(...)`/`read(...)`), and the only writes are the report file itself,
 the run's lines in the audit's `logs/fwaudit.log` (via the usual
 `state.note`), and — when unknown options exist — the section-generated
-`fwsetup-review.json` at the audit root.
+review file(s) (`fwsetup-review.json`, or the per-source
+`fwsetup-review-fwupdmgr.json`/`fwsetup-review-hpsetup.json` variants)
+at the audit root.
 
 A report section is a plain function `func(report) -> (status, body)`,
 registered by dropping a module into `fw_audit/sections/` that imports
@@ -755,34 +757,47 @@ stamps, fwaudit version).  A broken section — one that raises, or returns
 an unknown status — is rendered as a FAIL block with the error text and
 never aborts the rest of the report.
 
-**`uefi-configuration`** runs `fwsetup check` on the collected
-configuration dump — the HP setup report `bios/HpSetup.txt`
-(`collect-hp-attributes`) when present, else the `collect-fwupd` dump
-`bios/firmware-attributes.json` (`fwupdmgr get-bios-settings --json`; the
-analyzed source and its parser format are named in the report) — with the
-fwsetup policy named by the fwaudit policy file
+**`uefi-configuration`** runs `fwsetup check` on every collected
+configuration dump, all under one section heading — the fwupdmgr version
+`bios/firmware-attributes.json` (`collect-fwupd`) first, then the HP setup
+report `bios/HpSetup.txt` (`collect-hp-attributes`) when present; the
+analyzed source and its parser format are named in each block, and
+violation/unknown options are sorted alphabetically so the two sources can
+be compared — when the second source's violations (respectively unknowns)
+are a subset of the first's, its listing collapses to ``*same as above*`` /
+``*subset of above*`` — with
+the fwsetup policy named by the fwaudit policy file
 (`--policy`/`$FWAUDIT_POLICY`; resolution: the checkout's
 `policy/fwaudit.json`, then the image-installed
 `/etc/fwaudit/policy/fwaudit.json` — mkosi.build.chroot copies
 `scripts/policy` there — then the checkout default as a clear error; its
 `fwsetup_policy` value, e.g. `fwsetup/`, resolves relative to that file, so
 the checkout layout `policy/{fwaudit.json, fwsetup/default.json}` works
-from any directory).  It renders a count table, the policy **violations**,
-the options the policy does not cover yet (with their values), and
-copy-pastable `fwsetup policy review`/`update` commands.  Each violation
+from any directory).  Each source block renders a count table, the policy
+**violations**, the options the policy does not cover yet (with their
+values), and its own copy-pastable `fwsetup policy review`/`update`
+workflow (each source has its own review file to merge).
+Each violation
 names the policy-accepted values worth spelling out, skipping self-evident
 enable/disable-style booleans (`Enable`/`Disabled`/`Yes`/`No`/…,
 case-insensitive — `fwsetup` drops them from the annotation it emits).
 Status: INFO when
-the dump fully conforms; WARN when unknown options need review or a
+every dump fully conforms; WARN when unknown options need review or a
 required input (dump, policy, `fwsetup` binary) is missing; FAIL on policy
-violations or a failing `fwsetup check`.  When unknown options exist the
-section passes `--review <audit>/fwsetup-review.json` to `fwsetup check`;
-an existing review file is never overwritten (it may hold edits in
-progress) — the instructions say to merge it, then delete it and re-run the
+violations or a failing `fwsetup check`.  `fwsetup check` writes this run's decisions
+to a scratch file, which the section lists and then installs as the review
+file for each analyzed source — `fwsetup-review.json` for a single source,
+or `fwsetup-review-fwupdmgr.json` /
+`fwsetup-review-hpsetup.json` when both are analyzed.  An existing review
+file is never overwritten: when it already matches this run the copy is
+skipped; when it differs (it may hold edits) this run's copy is saved as
+`<review>.new` and the report warns about the conflict — the instructions
+say to merge the file(s), then delete them and re-run the
 report so a fresh one is generated.  `policy update` targets a single
 policy FILE, so the command(s) derive it from the spec: a single file, or
-the sole `*.json` in a directory, or one command per candidate file.
+the sole `*.json` in a directory, or one command per candidate file — with
+a ``# choose one of the following commands …`` comment between the
+``policy review`` line and the candidate list when several exist.
 
 Layout (what a minimal report looks like):
 
