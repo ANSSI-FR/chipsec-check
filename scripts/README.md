@@ -124,9 +124,11 @@ fwaudit report [DIR]      # analyze an audit directory (default: this
                           # machine's, under the output root) and write
                           # fwaudit-results.md at its root
 fwaudit report --policy FILE
-                          # fwaudit policy file (default: $FWAUDIT_POLICY or
-                          # policy/fwaudit.json) — selects the fwsetup policy
-                          # the UEFI configuration section checks against
+                          # fwaudit policy file (default: $FWAUDIT_POLICY,
+                          # the checkout's policy/fwaudit.json, or the
+                          # image-installed /etc/fwaudit/policy/fwaudit.json)
+                          # — selects the fwsetup policy the UEFI
+                          # configuration section checks against
 ```
 
 The output root defaults to `/srv` and can be overridden with the
@@ -237,8 +239,9 @@ Each section is a module in `fw_audit/sections/` decorated with
 `@register` — the same pattern as steps.  The **UEFI configuration**
 section runs `fwsetup check` on the collected `bios/firmware-attributes.json`
 against the fwsetup policy selected by the fwaudit policy file
-(`--policy`, default `policy/fwaudit.json`, whose `fwsetup_policy` points
-at `policy/fwsetup/`).  It fails on policy violations, warns on options the
+(`--policy`, default `policy/fwaudit.json` from the checkout, or the
+image-installed `/etc/fwaudit/policy/fwaudit.json`, whose `fwsetup_policy`
+points at `policy/fwsetup/`).  It fails on policy violations, warns on options the
 policy does not cover (writing `fwsetup-review.json` at the audit root for
 manual review), and prints the copy-pastable `fwsetup policy
 review`/`update` workflow.

@@ -2290,6 +2290,31 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(str(resolve_policy(None, env)), "/env/policy.json")
         self.assertTrue(str(resolve_policy(None, {})).endswith("policy/fwaudit.json"))
 
+    def test_resolve_policy_prefers_checkout_then_installed(self):
+        # with no flag/env, the checkout default wins when present, otherwise
+        # the fallback INSTALLED_POLICY (the mkosi-installed image default).
+        import fw_audit.policy as policy_mod
+        d = tempfile.mkdtemp(prefix="fwaudit-policy-")
+        self.addCleanup(shutil.rmtree, d)
+        checkout = os.path.join(d, "checkout", "fwaudit.json")
+        installed = os.path.join(d, "installed", "fwaudit.json")
+        for path in (checkout, installed):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write("{}")
+        old = (policy_mod.DEFAULT_POLICY, policy_mod.INSTALLED_POLICY)
+
+        def restore():
+            policy_mod.DEFAULT_POLICY, policy_mod.INSTALLED_POLICY = old
+        self.addCleanup(restore)
+        policy_mod.DEFAULT_POLICY = checkout
+        policy_mod.INSTALLED_POLICY = installed
+        self.assertEqual(str(policy_mod.resolve_policy(None, {})),
+                         str(Path(checkout).resolve()))
+        policy_mod.DEFAULT_POLICY = os.path.join(d, "missing", "fwaudit.json")
+        self.assertEqual(str(policy_mod.resolve_policy(None, {})),
+                         str(Path(installed).resolve()))
+
     def test_fwsetup_policy_path_resolves_against_policy_file(self):
         from fw_audit.policy import fwsetup_policy_path, load_policy
         d = tempfile.mkdtemp(prefix="fwaudit-policy-")

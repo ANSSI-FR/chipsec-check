@@ -673,7 +673,7 @@ scripts/
     __init__.py     __version__ (single source: <repo>/mkosi.version)
     cli.py          argparse dispatch
     dmi.py          DmiInfo, read_dmi, slug
-    policy.py       fwaudit policy (--policy / $FWAUDIT_POLICY, fwsetup_policy)
+    policy.py       fwaudit policy (--policy / $FWAUDIT_POLICY; checkout or /etc/fwaudit/policy default)
     state.py        State, root/dir resolution, manifest, logs, run_cmd
     registry.py     Step, STEPS, register, run_step/run_pending/pending_step
     report.py       Report, SECTIONS, register, one-shot write_report
@@ -758,7 +758,10 @@ never aborts the rest of the report.
 **`uefi-configuration`** runs `fwsetup check` on the collected
 `bios/firmware-attributes.json` (the `fwupdmgr get-bios-settings --json`
 dump) with the fwsetup policy named by the fwaudit policy file
-(`--policy`/`$FWAUDIT_POLICY`, default `policy/fwaudit.json`; its
+(`--policy`/`$FWAUDIT_POLICY`; resolution: the checkout's
+`policy/fwaudit.json`, then the image-installed
+`/etc/fwaudit/policy/fwaudit.json` — mkosi.build.chroot copies
+`scripts/policy` there — then the checkout default as a clear error; its
 `fwsetup_policy` value, e.g. `fwsetup/`, resolves relative to that file, so
 the checkout layout `policy/{fwaudit.json, fwsetup/default.json}` works
 from any directory).  It renders a count table, the policy **violations**,

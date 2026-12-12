@@ -43,7 +43,7 @@ from .registry import (STEPS, _advance, ordered_steps, pending_step,
 from .report import Report, write_report
 from .state import (FWAUDIT_ROOT, DEFAULT_ROOT, AuditError, NotInitialized, State,
                     resolve_root)
-from .policy import DEFAULT_POLICY, POLICY_ENV, resolve_policy
+from .policy import DEFAULT_POLICY, INSTALLED_POLICY, POLICY_ENV, resolve_policy
 
 PROG = "fwaudit"
 
@@ -310,8 +310,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="audit directory to analyze (default: this "
                              "machine's audit under the output root)")
     report.add_argument("--policy", metavar="FILE", default=None,
-                        help="fwaudit policy file (default: $%s or %s)"
-                             % (POLICY_ENV, DEFAULT_POLICY))
+                        help="fwaudit policy file (default: $%s, the "
+                             "checkout's %s, or the image's %s)"
+                             % (POLICY_ENV, DEFAULT_POLICY, INSTALLED_POLICY))
     report.set_defaults(func=cmd_report)
 
     return parser

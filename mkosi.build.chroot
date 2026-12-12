@@ -33,6 +33,12 @@ git config --global user.email "gabriel.kerneis@ssi.gouv.fr"
 cp "${SRCDIR}/mkosi.version" "${SRCDIR}/scripts/fw_audit/VERSION"
 pip install --no-build-isolation "${SRCDIR}/scripts" --root "${DESTDIR}"
 
+# Install the fwaudit/fwsetup policies as the image-wide default
+# (/etc/fwaudit/policy, an fw_audit/policy.py fallback) so 'fwaudit report'
+# works on the audited machine without a checkout.
+mkdir -p "${DESTDIR}/etc/fwaudit"
+cp -r "${SRCDIR}/scripts/policy/." "${DESTDIR}/etc/fwaudit/policy/"
+
 ## fwhunt-scan
 pip install --no-build-isolation "${SRCDIR}/third-party/fwhunt-scan" --root "${DESTDIR}"
 mkdir -p "${DESTDIR}/usr/local/lib/fwhunt"

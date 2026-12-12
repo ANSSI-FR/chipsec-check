@@ -24,6 +24,9 @@ from .state import AuditError
 
 #: ``--policy`` default, relative to the current directory.
 DEFAULT_POLICY = "policy/fwaudit.json"
+#: Image-installed fwaudit policy: mkosi.build.chroot copies ``scripts/policy``
+#: there, so an audit machine has a usable default without a checkout.
+INSTALLED_POLICY = "/etc/fwaudit/policy/fwaudit.json"
 #: Environment variable overriding the default (mirrors ``$FWAUDIT_ROOT``).
 POLICY_ENV = "FWAUDIT_POLICY"
 POLICY_VERSION = 1
@@ -31,10 +34,20 @@ POLICY_VERSION = 1
 
 def resolve_policy(flag: Optional[str] = None,
                    env: Optional[dict] = None) -> Path:
-    """``--policy`` beats ``$FWAUDIT_POLICY``, which beats the default."""
+    """``--policy`` beats ``$FWAUDIT_POLICY``; then the checkout's
+    ``policy/fwaudit.json``, then the image-installed
+    ``/etc/fwaudit/policy/fwaudit.json``.  Failing every source, the
+    checkout default is returned anyway so a missing policy is reported
+    clearly rather than silently ignored."""
     env = os.environ if env is None else env
-    value = flag or env.get(POLICY_ENV) or DEFAULT_POLICY
-    return Path(value).expanduser().resolve()
+    value = flag or env.get(POLICY_ENV)
+    if value:
+        return Path(value).expanduser().resolve()
+    for candidate in (DEFAULT_POLICY, INSTALLED_POLICY):
+        path = Path(candidate).expanduser()
+        if path.exists():
+            return path.resolve()
+    return Path(DEFAULT_POLICY).expanduser().resolve()
 
 
 def load_policy(path: Path) -> dict:
