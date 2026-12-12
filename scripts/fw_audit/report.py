@@ -17,6 +17,12 @@ what those links point at.  A section that raises is rendered as
 a FAIL block with the error text — one broken section never kills the
 report.
 
+When pandoc is on PATH and a ``fwaudit-report.yaml`` default-settings file
+resolves (the checkout's, else the image-installed
+``/etc/fwaudit/fwaudit-report.yaml``), ``fwaudit report`` also renders the
+markdown to ``fwaudit-results.html`` next to it; without pandoc (or
+without the config) the HTML render is skipped in silence.
+
 Sections read the audit tree through the read-only :class:`Report` view:
 the ``state/manifest.json`` identity and any collected file below the
 directory.  Add a section by dropping a module into ``fw_audit/sections/``
@@ -26,6 +32,8 @@ that imports ``register`` and decorates its function.
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple, Union
@@ -40,6 +48,13 @@ FAIL = "FAIL"
 INFO = "INFO"
 STATUSES = (SUCCESS, WARN, FAIL, INFO)
 STATUS_ORDER = (FAIL, WARN, SUCCESS, INFO)
+
+#: Checkout pandoc default-settings file, resolved relative to the current
+#: directory (like ``policy.py``'s ``DEFAULT_POLICY``).
+REPORT_PANDOC_CONFIG = "fwaudit-report.yaml"
+#: Image-installed pandoc default-settings file (mkosi.build.chroot copies it
+#: to ``/etc/fwaudit`` next to the policy).
+INSTALLED_PANDOC_CONFIG = "/etc/fwaudit/fwaudit-report.yaml"
 
 SECTIONS: Dict[str, "Section"] = {}
 
@@ -212,7 +227,10 @@ def write_report(report: Report,
     """Run all sections and write ``fwaudit-results.md`` in ``report.host_dir``.
 
     The file is replaced atomically (``*.tmp`` then rename), so a failed
-    render never truncates a previous report.
+    render never truncates a previous report.  When pandoc is on PATH and a
+    ``fwaudit-report.yaml`` default-settings file resolves, the markdown is
+    also rendered to ``fwaudit-results.html`` next to it (best effort: a
+    machine without pandoc is skipped in silence — see :func:`_render_html`).
     """
     results = run_sections(report, note)
     md = render_report(report, results)
@@ -222,4 +240,45 @@ def write_report(report: Report,
     tmp.replace(out)
     if note is not None:
         note("[fwaudit] report written to %s" % out)
+    _render_html(out, note)
     return out
+
+
+def _render_html(md: Path, note: Optional[Callable[[str], None]]) -> None:
+    """Best-effort HTML of the markdown report via pandoc.
+
+    Runs ``pandoc -d <fwaudit-report.yaml> <report.md> -o <report.html>``
+    when pandoc is on PATH and the default-settings file resolves (the
+    checkout's ``fwaudit-report.yaml``, else the image-installed
+    ``/etc/fwaudit/fwaudit-report.yaml``).  Otherwise it is simply skipped:
+    a machine without pandoc (or without the config) does not even warn.
+    A pandoc failure is noted but never fails the report.
+    """
+    if shutil.which("pandoc") is None:
+        return
+    config = _pandoc_config_path()
+    if config is None:
+        return
+    html = md.with_suffix(".html")
+    proc = subprocess.run(
+        ["pandoc", "-d", str(config), str(md), "-o", str(html)],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace")
+    if proc.returncode == 0:
+        if note is not None:
+            note("[fwaudit] report: pandoc: wrote %s" % html)
+        return
+    fail = proc.stdout.strip()
+    if note is not None:
+        note("[fwaudit] report: pandoc failed (rc=%d)%s"
+             % (proc.returncode, ": " + fail if fail else ""))
+
+
+def _pandoc_config_path() -> Optional[Path]:
+    """The pandoc default-settings file: the checkout's, else the installed.
+    ``None`` when neither exists (the HTML render is then skipped)."""
+    for candidate in (REPORT_PANDOC_CONFIG, INSTALLED_PANDOC_CONFIG):
+        path = Path(candidate).expanduser()
+        if path.is_file():
+            return path.resolve()
+    return None

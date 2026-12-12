@@ -1,0 +1,11 @@
+# fwaudit report → HTML (pandoc -d fwaudit-report.yaml <report>.md -o <report>.html)
+# html.yaml
+standalone: true
+number-sections: true
+# number-offset: [2]
+variables:
+  header-includes: |
+    <style>
+    table { border-collapse: collapse; }
+    th, td { border: 1px solid #000; padding: .3em .6em; }
+    </style>

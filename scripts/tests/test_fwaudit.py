@@ -314,6 +314,26 @@ echo "Scanner result FAKE-RULE (variant: v1) No threat detected ($last)"
 exit "${FAKE_FWHUNT_RC:-0}"
 """
 
+FAKE_PANDOC = """#!/bin/sh
+# fake pandoc for the report HTML render: records the invocation in
+# $FAKE_PANDOC_ARGS, writes a placeholder to the -o target and exits with
+# $FAKE_PANDOC_RC (0), so tests never depend on a real pandoc being
+# installed.  A non-zero FAKE_PANDOC_RC simulates a pandoc failure.
+if [ -n "$FAKE_PANDOC_ARGS" ]; then
+  printf '%s\\n' "$@" >> "$FAKE_PANDOC_ARGS"
+fi
+out=""
+prev=""
+for a in "$@"; do
+  [ "$prev" = "-o" ] && out="$a"
+  prev="$a"
+done
+if [ -n "$out" ]; then
+  printf '<html><body>fake pandoc</body></html>\\n' > "$out"
+fi
+exit "${FAKE_PANDOC_RC:-0}"
+"""
+
 FAKE_FWTS = """#!/bin/sh
 # fake fwts for collect-fwts: --version probe; a run creates the results
 # file at the -r path *with .log appended* (as real fwts does) and exits
@@ -574,6 +594,7 @@ class FwauditTestCase(unittest.TestCase):
                            ("chipsec_util", FAKE_CHIPSEC_UTIL),
                            ("fwhunt_scan_analyzer.py", FAKE_FWHUNT),
                            ("fwts", FAKE_FWTS),
+                           ("pandoc", FAKE_PANDOC),
                            ("fwsetup", FAKE_FWSETUP)): 
             fake = os.path.join(cls._bindir, name)
             with open(fake, "w") as fh:
@@ -1983,8 +2004,9 @@ class ReportTest(FwauditTestCase):
     """fwaudit report: one-shot analysis written as fwaudit-results.md.
 
     Unlike steps, sections never run incrementally: the report regenerates
-    the whole markdown document every time, and touches nothing else (no
-    state/, no done markers)."""
+    the whole markdown document every time, touches nothing else (no
+    state/, no done markers) and, when pandoc is on PATH and a
+    fwaudit-report.yaml resolves, also writes fwaudit-results.html."""
 
     def _md(self):
         return self.read_file("fwaudit-results.md")
@@ -3371,6 +3393,133 @@ class ReportTest(FwauditTestCase):
         md = self._md()
         self.assertIn("## Chipsec — WARN", md)
         self.assertIn("cannot be summarized", md)
+
+    # -- pandoc HTML render -----------------------------------------------------
+
+    def pandoc_args(self):
+        """Point $FAKE_PANDOC_ARGS at an isolated file and return it."""
+        path = os.path.join(self._root, "pandoc-args")
+        self.fake_env("FAKE_PANDOC_ARGS", path)
+        return path
+
+    def use_report_config(self, content=None, installed=False):
+        """Point the pandoc default-settings resolution at a temporary file."""
+        d = os.path.join(self._root, "installed" if installed else "config")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, "fwaudit-report.yaml")
+        with open(path, "w") as fh:
+            fh.write(content if content is not None else (
+                "standalone: true\nnumber-sections: true\n"))
+        missing = os.path.join(d, "missing.yaml")
+        old_checkout = report_mod.REPORT_PANDOC_CONFIG
+        old_installed = report_mod.INSTALLED_PANDOC_CONFIG
+        self.addCleanup(setattr, report_mod, "REPORT_PANDOC_CONFIG",
+                        old_checkout)
+        self.addCleanup(setattr, report_mod, "INSTALLED_PANDOC_CONFIG",
+                        old_installed)
+        if installed:
+            report_mod.INSTALLED_PANDOC_CONFIG = path
+            report_mod.REPORT_PANDOC_CONFIG = missing
+        else:
+            report_mod.REPORT_PANDOC_CONFIG = path
+            report_mod.INSTALLED_PANDOC_CONFIG = missing
+        return path
+
+    def test_report_pandoc_writes_html(self):
+        run_cli(["init"], self._root)
+        config = self.use_report_config()
+        args = self.pandoc_args()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        html = os.path.join(self.host_dir(), "fwaudit-results.html")
+        self.assertTrue(os.path.exists(html))
+        self.assertIn("fake pandoc", self.read_file("fwaudit-results.html"))
+        self.assertIn("report: pandoc: wrote", err)
+        # the invocation is: pandoc -d <config> <report.md> -o <report.html>
+        with open(args) as fh:
+            argv = fh.read().splitlines()
+        self.assertEqual(argv, ["-d", config,
+                                os.path.join(self.host_dir(),
+                                             "fwaudit-results.md"),
+                                "-o", html])
+
+    def test_report_pandoc_prefers_checkout_config(self):
+        # both a checkout-style and an installed-style file existing is not
+        # the interesting case; resolution is checkout first, like --policy
+        run_cli(["init"], self._root)
+        config = self.use_report_config()
+        d = os.path.join(self._root, "installed")
+        os.makedirs(d, exist_ok=True)
+        installed = os.path.join(d, "fwaudit-report.yaml")
+        with open(installed, "w") as fh:
+            fh.write("installed: true\n")
+        old_installed = report_mod.INSTALLED_PANDOC_CONFIG
+        report_mod.INSTALLED_PANDOC_CONFIG = installed
+        self.addCleanup(setattr, report_mod, "INSTALLED_PANDOC_CONFIG",
+                        old_installed)
+        args = self.pandoc_args()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        with open(args) as fh:
+            argv = fh.read().splitlines()
+        self.assertIn(config, argv)
+
+    def test_report_pandoc_uses_installed_config(self):
+        run_cli(["init"], self._root)
+        self.use_report_config(installed=True)
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        self.assertIn("report: pandoc: wrote", err)
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "fwaudit-results.html")))
+
+    def test_report_without_pandoc_skips_silently(self):
+        # no pandoc on PATH: the HTML render is skipped without any warning
+        run_cli(["init"], self._root)
+        self.use_report_config()
+        self.assertIsNotNone(shutil.which("pandoc"))   # the fake is on PATH
+        old_which = shutil.which
+
+        def fake_which(name, *args, **kwargs):
+            if name == "pandoc":
+                return None
+            return old_which(name, *args, **kwargs)
+
+        shutil.which = fake_which
+        self.addCleanup(setattr, shutil, "which", old_which)
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("pandoc", err)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "fwaudit-results.html")))
+
+    def test_report_pandoc_missing_config_skips_silently(self):
+        # pandoc is present but no fwaudit-report.yaml resolves: no HTML and
+        # no warning about it
+        run_cli(["init"], self._root)
+        missing = os.path.join(self._root, "no-such", "fwaudit-report.yaml")
+        old_checkout = report_mod.REPORT_PANDOC_CONFIG
+        old_installed = report_mod.INSTALLED_PANDOC_CONFIG
+        report_mod.REPORT_PANDOC_CONFIG = missing
+        report_mod.INSTALLED_PANDOC_CONFIG = missing
+        self.addCleanup(setattr, report_mod, "REPORT_PANDOC_CONFIG",
+                        old_checkout)
+        self.addCleanup(setattr, report_mod, "INSTALLED_PANDOC_CONFIG",
+                        old_installed)
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("pandoc", err)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.host_dir(), "fwaudit-results.html")))
+
+    def test_report_pandoc_failure_notes_but_does_not_fail(self):
+        run_cli(["init"], self._root)
+        self.use_report_config()
+        self.fake_env("FAKE_PANDOC_RC", "3")
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        self.assertIn("report written to", err)
+        self.assertIn("pandoc failed (rc=3)", err)
 
 
 class PolicyTest(unittest.TestCase):

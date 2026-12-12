@@ -669,6 +669,7 @@ reserved for data output (nothing prints there so far).
 ```
 scripts/
   fwaudit           # thin entry point -> fw_audit.cli.main()  (./fwaudit ...)
+  fwaudit-report.yaml   # pandoc default-settings for the report HTML (checkout, else /etc/fwaudit clone)
   fw_audit/
     __init__.py     __version__ (single source: <repo>/mkosi.version)
     cli.py          argparse dispatch
@@ -745,7 +746,15 @@ the run's lines in the audit's `logs/fwaudit.log` (via the usual
 `state.note`), and — when unknown options exist — the section-generated
 review file(s) (`fwsetup-review.json`, or the per-source
 `fwsetup-review-fwupdmgr.json`/`fwsetup-review-hpsetup.json` variants)
-at the audit root.
+at the audit root.  When pandoc is on PATH, `write_report` also renders
+the markdown to `fwaudit-results.html` via
+`pandoc -d fwaudit-report.yaml <report>.md -o <report>.html` (best
+effort, resolved like the fwaudit policy: the checkout's
+`scripts/fwaudit-report.yaml`, else the image-installed
+`/etc/fwaudit/fwaudit-report.yaml` — mkosi.build.chroot copies it there
+next to the policy).  A machine without pandoc, or without the config
+file, simply skips the HTML render — no warning; a failing pandoc is
+noted without failing the report.
 
 A report section is a plain function `func(report) -> (status, body)`,
 registered by dropping a module into `fw_audit/sections/` that imports

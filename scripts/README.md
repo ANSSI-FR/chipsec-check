@@ -199,6 +199,7 @@ collected *dumps* still come from dmidecode. With:
     done/<step>             # completion markers
     system-logs.json        # audit-start timestamp (brackets the journal window)
   fwaudit-results.md        # fwaudit report: analyzed summary (regenerated whole)
+  fwaudit-results.html      # same report as HTML, when pandoc is available (+ fwaudit-report.yaml)
 ```
 
 Each step is a registered function; adding one is to drop a module into
@@ -229,7 +230,13 @@ One-shot analysis of an audit directory (the current machine's by default),
 written as `fwaudit-results.md` at the root of that directory.  Unlike steps
 it keeps no incremental state: every run regenerates the whole document from
 the audit data and touches nothing but the report file (and the run's lines
-in `logs/fwaudit.log`).  The document starts with a summary grouping every
+in `logs/fwaudit.log`).  When `pandoc` is on PATH and the
+`fwaudit-report.yaml` default-settings file resolves (the checkout's file,
+else the image-installed `/etc/fwaudit/fwaudit-report.yaml`), the markdown
+is also rendered to `fwaudit-results.html` next to it — without pandoc (or
+without the config) the HTML render is skipped in silence, and a failing
+pandoc is noted without failing the report.  The document starts with a
+summary grouping every
 report **section** by status (`INFO`/`SUCCESS`/`WARN`/`FAIL`); the `init`
 section is the header with the machine identity from `state/manifest.json`.
 Each section renders under a `title` (headings and summary; default: the

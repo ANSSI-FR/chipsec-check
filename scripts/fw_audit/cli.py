@@ -10,7 +10,8 @@
                             until an explicit 'fwaudit run <STEP>' lifts it
   fwaudit report [DIR]      analyze an audit directory (default: this
                             machine's audit under root) and write
-                            fwaudit-results.md at its root
+                            fwaudit-results.md at its root (+ .html when
+                            pandoc is available)
 
   fwaudit next|run --auto-reboot[=SECONDS]
                             schedule the reboot itself after a reboot-requiring
@@ -223,6 +224,9 @@ def cmd_report(args, state: State) -> int:
     With no DIR, the current machine's audit (under the output root) is
     analyzed.  One-shot: every report section runs once, and the markdown
     document is regenerated (atomically) — there is no incremental state.
+    When pandoc is on PATH and the ``fwaudit-report.yaml`` default-settings
+    file resolves, the document is also rendered to ``fwaudit-results.html``
+    (best effort; a machine without pandoc does not even warn).
     """
     if args.path:
         host = Path(args.path).expanduser().resolve()
@@ -304,7 +308,8 @@ def build_parser() -> argparse.ArgumentParser:
     skip.set_defaults(func=cmd_skip)
 
     report = sub.add_parser("report", parents=[root_anywhere],
-                            help="write fwaudit-results.md for an audit directory")
+                            help="write fwaudit-results.md (and .html via "
+                                 "pandoc when available) for an audit directory")
     report.add_argument("path", nargs="?", default=None,
                         metavar="DIR",
                         help="audit directory to analyze (default: this "
