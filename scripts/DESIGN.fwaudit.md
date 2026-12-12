@@ -673,6 +673,7 @@ scripts/
     __init__.py     __version__ (single source: <repo>/mkosi.version)
     cli.py          argparse dispatch
     dmi.py          DmiInfo, read_dmi, slug
+    policy.py       fwaudit policy (--policy / $FWAUDIT_POLICY, fwsetup_policy)
     state.py        State, root/dir resolution, manifest, logs, run_cmd
     registry.py     Step, STEPS, register, run_step/run_pending/pending_step
     report.py       Report, SECTIONS, register, one-shot write_report
@@ -709,6 +710,7 @@ scripts/
     sections/
       __init__.py   imports section modules (registers them)
       init.py       report header "Audited machine": identity (state/manifest.json)
+      uefi_configuration.py  fwsetup check vs the fwaudit policy (bios/firmware-attributes.json)
   tests/
     test_fwaudit.py       CLI + state machine (fake dmidecode on PATH)
     test_fwaudit_dmi.py   slug / DmiInfo / read_dmi
@@ -733,9 +735,10 @@ The report is **one-shot**: unlike steps there is no incremental state — no
 regenerates the whole markdown document (atomically via `*.tmp` rename)
 from the audit data.  The run is read-only for the audit tree: sections
 reach the files through the `Report` view (`host_dir`, `manifest`,
-`path(...)`/`read(...)`), and the only writes are the report file itself
-and the run's lines in the audit's `logs/fwaudit.log` (via the usual
-`state.note`).
+`path(...)`/`read(...)`), and the only writes are the report file itself,
+the run's lines in the audit's `logs/fwaudit.log` (via the usual
+`state.note`), and — when unknown options exist — the section-generated
+`fwsetup-review.json` at the audit root.
 
 A report section is a plain function `func(report) -> (status, body)`,
 registered by dropping a module into `fw_audit/sections/` that imports
@@ -752,6 +755,25 @@ stamps, fwaudit version).  A broken section — one that raises, or returns
 an unknown status — is rendered as a FAIL block with the error text and
 never aborts the rest of the report.
 
+**`uefi-configuration`** runs `fwsetup check` on the collected
+`bios/firmware-attributes.json` (the `fwupdmgr get-bios-settings --json`
+dump) with the fwsetup policy named by the fwaudit policy file
+(`--policy`/`$FWAUDIT_POLICY`, default `policy/fwaudit.json`; its
+`fwsetup_policy` value, e.g. `fwsetup/`, resolves relative to that file, so
+the checkout layout `policy/{fwaudit.json, fwsetup/default.json}` works
+from any directory).  It renders a count table, the policy **violations**,
+the options the policy does not cover yet (with their values), and
+copy-pastable `fwsetup policy review`/`update` commands.  Status: INFO when
+the dump fully conforms; WARN when unknown options need review or a
+required input (dump, policy, `fwsetup` binary) is missing; FAIL on policy
+violations or a failing `fwsetup check`.  When unknown options exist the
+section passes `--review <audit>/fwsetup-review.json` to `fwsetup check`;
+an existing review file is never overwritten (it may hold edits in
+progress) — the instructions say to merge it, then delete it and re-run the
+report so a fresh one is generated.  `policy update` targets a single
+policy FILE, so the command(s) derive it from the spec: a single file, or
+the sole `*.json` in a directory, or one command per candidate file.
+
 Layout (what a minimal report looks like):
 
 ```
@@ -763,7 +785,7 @@ Analysis of the fwaudit audit in `<dir>`, generated <ts> by fwaudit <v>.
 
 **FAIL** (0)
 
-**WARN** (0)
+**WARN** (1): UEFI configuration
 
 **SUCCESS** (0)
 
@@ -780,11 +802,15 @@ Analysis of the fwaudit audit in `<dir>`, generated <ts> by fwaudit <v>.
 |---|---|
 | System version | ThinkPad X13 Gen 1 |
 | ... |
+
+---
+## UEFI configuration — …
+
+*firmware setup options vs the fwaudit policy.*
 ```
 
 Sections to come (each a module in `fw_audit/sections/`): HSI ≥ 3 with the
-failed tests when below, IOMMU enabled, maximum dbx write size, fwsetup
-results, …
+failed tests when below, IOMMU enabled, maximum dbx write size, …
 
 ## 8. Open decisions / notes
 

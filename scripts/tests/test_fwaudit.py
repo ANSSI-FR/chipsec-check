@@ -333,6 +333,64 @@ printf 'FAKE FWTS RESULTS (exit %s)\\n' "${FAKE_FWTS_RC:-0}" > "$out.log"
 exit "${FAKE_FWTS_RC:-0}"
 """
 
+FAKE_FWSETUP = """#!/bin/sh
+# fake fwsetup for the uefi-configuration report section: canned 'check'
+# output.  FAKE_FWSETUP_VIOLATIONS / FAKE_FWSETUP_UNKNOWN (space-separated
+# option names) seed the report; FAKE_FWSETUP_UNKNOWN_VALUE adds uncovered
+# values; FAKE_FWSETUP_OK sets the OK count.  When --review is passed and
+# unknowns exist, a small review file is written there (the real tool
+# refuses to overwrite one).  FAKE_FWSETUP_RC forces a failing exit;
+# FAKE_FWSETUP_ARGS records the argv in a file for assertions.
+if [ -n "$FAKE_FWSETUP_ARGS" ]; then
+  printf '%s\\n' "$@" > "$FAKE_FWSETUP_ARGS"
+fi
+[ "$1" = "check" ] || { echo "fake fwsetup: expected 'check'" >&2; exit 2; }
+shift
+review=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --policy) policy="$2"; shift 2 ;;
+    --review) review="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+violations="${FAKE_FWSETUP_VIOLATIONS:-}"
+unknowns="${FAKE_FWSETUP_UNKNOWN:-}"
+nv=0; for o in $violations; do nv=$((nv+1)); done
+nu=0; for o in $unknowns; do nu=$((nu+1)); done
+nuu="${FAKE_FWSETUP_UNKNOWN_VALUE:-0}"
+cat <<'EOF'
+OPTION                                             CURRENT                                  STATUS
+----------------------------------------------------------------------------------------------------
+fake option                                 fake value                                       OK
+EOF
+printf 'Summary:\\n'
+printf '  OK               %s\\n' "${FAKE_FWSETUP_OK:-10}"
+[ "$nv" -gt 0 ] && printf '  VIOLATION        %s\\n' "$nv"
+[ "$nu" -gt 0 ] && printf '  UNKNOWN_OPTION   %s\\n' "$nu"
+[ "$nuu" -gt 0 ] && printf '  UNKNOWN_VALUE    %s\\n' "$nuu"
+if [ "$nv" -gt 0 ]; then
+  printf 'Violations:\\n'
+  for o in $violations; do printf '  %s: On\\n' "$o"; done
+fi
+if [ -n "$review" ] && [ "$((nu + nuu))" -gt 0 ]; then
+  {
+    printf '{\\n  "version": 1,\\n  "review": {\\n'
+    first=1
+    for o in $unknowns; do
+      [ "$first" -eq 1 ] || printf ',\\n'
+      first=0
+      printf '    "%s": {"current": "Off", "unknown": ["On", "Off"]}' "$o"
+    done
+    printf '\\n  }\\n}\\n'
+  } > "$review"
+  echo "fake fwsetup: review ($nu entries) written to $review" >&2
+else
+  echo "fake fwsetup: no unknown options; no review file written" >&2
+fi
+exit "${FAKE_FWSETUP_RC:-0}"
+"""
+
 
 def run_cli(argv, root):
     """Run the CLI against ``root``; returns (rc, stdout, stderr)."""
@@ -492,7 +550,8 @@ class FwauditTestCase(unittest.TestCase):
                            ("chipsec_main", FAKE_CHIPSEC_MAIN),
                            ("chipsec_util", FAKE_CHIPSEC_UTIL),
                            ("fwhunt_scan_analyzer.py", FAKE_FWHUNT),
-                           ("fwts", FAKE_FWTS)): 
+                           ("fwts", FAKE_FWTS),
+                           ("fwsetup", FAKE_FWSETUP)): 
             fake = os.path.join(cls._bindir, name)
             with open(fake, "w") as fh:
                 fh.write(code)
@@ -595,6 +654,26 @@ class FwauditTestCase(unittest.TestCase):
     def read_systemctl_vars(self, path):
         if not os.path.exists(path):
             return []
+        with open(path) as fh:
+            return fh.read().splitlines()
+
+    def fake_env(self, name, value):
+        """Set a FAKE_* environment variable for this test, restoring it after."""
+        old = os.environ.get(name)
+        os.environ[name] = value
+        self.addCleanup(_pop_env, name, old)
+
+    def fwsetup_args(self):
+        """Point $FAKE_FWSETUP_ARGS at an isolated file and return it."""
+        path = os.path.join(self._root, "fwsetup-args")
+        old = os.environ.get("FAKE_FWSETUP_ARGS")
+        os.environ["FAKE_FWSETUP_ARGS"] = path
+        self.addCleanup(_pop_env, "FAKE_FWSETUP_ARGS", old)
+        return path
+
+    def read_fwsetup_args(self, path):
+        if not os.path.exists(path):
+            return None
         with open(path) as fh:
             return fh.read().splitlines()
 
@@ -1887,6 +1966,36 @@ class ReportTest(FwauditTestCase):
     def _md(self):
         return self.read_file("fwaudit-results.md")
 
+    def write_attrs(self, text='{"BiosSettings": []}'):
+        """The fwupd attributes dump the uefi-configuration section analyzes."""
+        path = os.path.join(self.host_dir(), "bios", "firmware-attributes.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
+        return path
+
+    def fwsetup_policy(self):
+        """Checkout-like policy tree: fwaudit.json -> fwsetup/default.json."""
+        d = os.path.join(self._root, "policy")
+        os.makedirs(os.path.join(d, "fwsetup"), exist_ok=True)
+        with open(os.path.join(d, "fwaudit.json"), "w") as fh:
+            json.dump({"version": 1, "fwsetup_policy": "fwsetup/"}, fh)
+        with open(os.path.join(d, "fwsetup", "default.json"), "w") as fh:
+            json.dump({"version": 1, "policy": {}}, fh)
+        return os.path.join(d, "fwaudit.json")
+
+    def fwsetup_update_target(self, policy):
+        """The single policy file the report's instructions will target."""
+        return str((Path(policy).resolve().parent / "fwsetup" / "default.json"))
+
+    def run_report(self, policy=None, host=None):
+        argv = ["report"]
+        if host:
+            argv.append(host)
+        if policy:
+            argv += ["--policy", policy]
+        return run_cli(argv, self._root)
+
     def test_report_default_machine_writes_markdown(self):
         run_cli(["init"], self._root)
         rc, out, err = run_cli(["report"], self._root)
@@ -2037,6 +2146,177 @@ class ReportTest(FwauditTestCase):
         self.assertIn("## untitled — SUCCESS", md)
         self.assertIn("**INFO** (1): Audited machine", md)
         self.assertIn("**SUCCESS** (2): Checked thing, untitled", md)
+
+    # -- uefi-configuration section ------------------------------------------
+
+    def test_uefi_config_clean_is_info(self):
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## UEFI configuration — INFO", md)
+        self.assertIn("**INFO** (2): Audited machine, UEFI configuration", md)
+        self.assertNotIn("Policy violations", md)
+        self.assertNotIn("Unknown options", md)
+        self.assertFalse(os.path.exists(
+            os.path.join(self.host_dir(), "fwsetup-review.json")))
+
+    def test_uefi_config_violations_fail(self):
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        self.fake_env("FAKE_FWSETUP_VIOLATIONS", "BootLocker PhotoOnly")
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("| VIOLATION | 2 |", md)
+        self.assertIn("### Policy violations", md)
+        self.assertIn("- **BootLocker**: `On`", md)
+        self.assertIn("- **PhotoOnly**: `On`", md)
+        self.assertIn("## UEFI configuration — FAIL", md)
+        self.assertIn("**FAIL** (1): UEFI configuration", md)
+
+    def test_uefi_config_unknowns_write_review_and_warn(self):
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        self.fake_env("FAKE_FWSETUP_UNKNOWN", "BuildId PhyAddr")
+        policy = self.fwsetup_policy()
+        rc, out, err = self.run_report(policy)
+        self.assertEqual(rc, 0, err)
+        review = os.path.join(self.host_dir(), "fwsetup-review.json")
+        self.assertTrue(os.path.exists(review))
+        with open(review) as fh:
+            data = json.load(fh)
+        self.assertEqual(sorted(data["review"]), ["BuildId", "PhyAddr"])
+        md = self._md()
+        self.assertIn("## UEFI configuration — WARN", md)
+        self.assertIn("**WARN** (1): UEFI configuration", md)
+        self.assertIn("### Unknown options", md)
+        self.assertIn("- **BuildId**: `Off` (values not covered: `On`, `Off`)", md)
+        self.assertIn("(freshly written by this run)", md)
+        self.assertIn("fwsetup policy review --review %s" % review, md)
+        self.assertIn(
+            "fwsetup policy update --review %s --policy %s --backup"
+            % (review, self.fwsetup_update_target(policy)), md)
+
+    def test_uefi_config_existing_review_not_clobbered(self):
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        review = os.path.join(self.host_dir(), "fwsetup-review.json")
+        sentinel = '{"version": 1, "review": {"Keep Me": {"current": "A"}}}\n'
+        with open(review, "w") as fh:
+            fh.write(sentinel)
+        self.fake_env("FAKE_FWSETUP_UNKNOWN", "BuildId")
+        args = self.fwsetup_args()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        # the untouched sentinel: fwsetup must not have been re-run with --review
+        with open(review) as fh:
+            self.assertEqual(fh.read(), sentinel)
+        self.assertNotIn("--review", self.read_fwsetup_args(args))
+        md = self._md()
+        self.assertIn("A review file already exists at `%s`" % review, md)
+        self.assertIn("## UEFI configuration — WARN", md)
+
+    def test_uefi_config_missing_dump_warns(self):
+        run_cli(["init"], self._root)
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## UEFI configuration — WARN", md)
+        self.assertIn("no `bios/firmware-attributes.json`", md)
+
+    def test_uefi_config_missing_policy_warns(self):
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        missing = os.path.join(self._root, "nope", "fwaudit.json")
+        rc, out, err = self.run_report(missing)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("fwaudit policy file not found", self._md())
+
+    def test_uefi_config_missing_fwsetup_binary_warns(self):
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        nopath = tempfile.mkdtemp(prefix="fwaudit-nofwsetup-")
+        self.addCleanup(shutil.rmtree, nopath)
+        old = os.environ.get("PATH", "")
+        os.environ["PATH"] = nopath
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        rc, out, err = self.run_report(self.fwsetup_policy(),
+                                       host=self.host_dir())
+        self.assertEqual(rc, 0, err)
+        self.assertIn("fwsetup is not on PATH", self._md())
+
+    def test_uefi_config_fwsetup_error_is_fail(self):
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        self.fake_env("FAKE_FWSETUP_RC", "1")
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## UEFI configuration — FAIL", md)
+        self.assertIn("`fwsetup check` failed (rc=1)", md)
+
+    def test_report_policy_flag_and_env_override(self):
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        args = self.fwsetup_args()
+        policy = self.fwsetup_policy()
+        rc, out, err = self.run_report(policy)
+        self.assertEqual(rc, 0, err)
+        argv = self.read_fwsetup_args(args)
+        self.assertIn(str((Path(policy).resolve().parent / "fwsetup")), argv)
+        # $FWAUDIT_POLICY drives the same resolution when --policy is absent
+        self.fake_env("FWAUDIT_POLICY", policy)
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        self.assertIn(str((Path(policy).resolve().parent / "fwsetup")),
+                      self.read_fwsetup_args(args))
+
+
+class PolicyTest(unittest.TestCase):
+    """fwaudit --policy resolution and fwaudit.json loading."""
+
+    def _policy_file(self, d, content):
+        path = os.path.join(d, "fwaudit.json")
+        with open(path, "w") as fh:
+            fh.write(content)
+        return path
+
+    def test_resolve_flag_beats_env_beats_default(self):
+        from fw_audit.policy import resolve_policy
+        env = {"FWAUDIT_POLICY": "/env/policy.json"}
+        self.assertEqual(str(resolve_policy("/flag.json", env)), "/flag.json")
+        self.assertEqual(str(resolve_policy(None, env)), "/env/policy.json")
+        self.assertTrue(str(resolve_policy(None, {})).endswith("policy/fwaudit.json"))
+
+    def test_fwsetup_policy_path_resolves_against_policy_file(self):
+        from fw_audit.policy import fwsetup_policy_path, load_policy
+        d = tempfile.mkdtemp(prefix="fwaudit-policy-")
+        self.addCleanup(shutil.rmtree, d)
+        path = Path(self._policy_file(d, json.dumps(
+            {"version": 1, "fwsetup_policy": "fwsetup/"})))
+        data = load_policy(path)
+        self.assertEqual(fwsetup_policy_path(path, data), (path.parent / "fwsetup").resolve())
+        # absolute specs pass through untouched
+        path = Path(self._policy_file(d, json.dumps(
+            {"version": 1, "fwsetup_policy": "/opt/fwsetup-policy"})))
+        self.assertEqual(fwsetup_policy_path(path, load_policy(path)),
+                         Path("/opt/fwsetup-policy"))
+
+    def test_load_policy_rejects_bad_shape(self):
+        from fw_audit.policy import load_policy
+        from fw_audit.state import AuditError
+        d = tempfile.mkdtemp(prefix="fwaudit-policy-")
+        self.addCleanup(shutil.rmtree, d)
+        for content in ('{"version": 1}',
+                        '{"version": 2, "fwsetup_policy": "x"}',
+                        '{"version": 1, "fwsetup_policy": ""}',
+                        'not json'):
+            with self.assertRaises(AuditError):
+                load_policy(Path(self._policy_file(d, content)))
+        with self.assertRaises(AuditError):
+            load_policy(Path(os.path.join(d, "missing.json")))
 
 
 class FactoryKeysTest(FwauditTestCase):

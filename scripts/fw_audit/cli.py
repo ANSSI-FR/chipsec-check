@@ -22,6 +22,10 @@
 Output goes under ``$FWAUDIT_ROOT`` (default ``/srv``); ``--root`` overrides
 it.  Per-step output is appended to ``logs/steps/<step>.log`` and collected
 files land under the host directory (``hardware/``, ``bios/``, …).
+
+The report analyzes the UEFI configuration against the fwsetup policy named
+by the fwaudit policy file: ``--policy`` (``$FWAUDIT_POLICY``), default
+``policy/fwaudit.json``.
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ from .registry import (STEPS, _advance, ordered_steps, pending_step,
 from .report import Report, write_report
 from .state import (FWAUDIT_ROOT, DEFAULT_ROOT, AuditError, NotInitialized, State,
                     resolve_root)
+from .policy import DEFAULT_POLICY, POLICY_ENV, resolve_policy
 
 PROG = "fwaudit"
 
@@ -234,7 +239,7 @@ def cmd_report(args, state: State) -> int:
     # reflect the analyzed tree in state.note so the run lands in its
     # own logs/fwaudit.log (the report touches nothing else)
     state.host_dir = host
-    write_report(Report(host), state.note)
+    write_report(Report(host, policy=resolve_policy(args.policy)), state.note)
     return 0
 
 
@@ -304,6 +309,9 @@ def build_parser() -> argparse.ArgumentParser:
                         metavar="DIR",
                         help="audit directory to analyze (default: this "
                              "machine's audit under the output root)")
+    report.add_argument("--policy", metavar="FILE", default=None,
+                        help="fwaudit policy file (default: $%s or %s)"
+                             % (POLICY_ENV, DEFAULT_POLICY))
     report.set_defaults(func=cmd_report)
 
     return parser

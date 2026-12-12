@@ -92,11 +92,14 @@ class Report:
 
     ``host_dir`` is the root of the analyzed audit (the directory the
     report is written into); the manifest it must contain is loaded here so
-    a bogus directory fails loudly before any section runs.
+    a bogus directory fails loudly before any section runs.  ``policy`` is
+    the resolved fwaudit policy file (``--policy``/``$FWAUDIT_POLICY``),
+    passed through for sections that run fwsetup.
     """
 
-    def __init__(self, host_dir: Path):
+    def __init__(self, host_dir: Path, policy: Optional[Path] = None):
         self.host_dir = Path(host_dir)
+        self.policy = policy
         manifest_path = self.host_dir / "state" / "manifest.json"
         try:
             self.manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

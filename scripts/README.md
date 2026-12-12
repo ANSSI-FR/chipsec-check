@@ -13,7 +13,7 @@ scripts/
   uefi_vars/       # efivarfs access, ESL (de)serialization, signing
   dbx_fill/        # dbx-fill implementation
   fw_audit/        # fwaudit implementation, including fw_audit/steps/
-  policy.json      # sample policy database
+  policy/          # fwaudit policy (fwaudit.json) + fwsetup policies (fwsetup/)
   DESIGN.md        # fwsetup design notes
   DESIGN.fwaudit.md  # fwaudit design notes
   tests/           # unittest discover -s tests
@@ -123,6 +123,10 @@ fwaudit skip [STEP]       # add STEP (default: the pending one) to the skip
 fwaudit report [DIR]      # analyze an audit directory (default: this
                           # machine's, under the output root) and write
                           # fwaudit-results.md at its root
+fwaudit report --policy FILE
+                          # fwaudit policy file (default: $FWAUDIT_POLICY or
+                          # policy/fwaudit.json) — selects the fwsetup policy
+                          # the UEFI configuration section checks against
 ```
 
 The output root defaults to `/srv` and can be overridden with the
@@ -230,8 +234,14 @@ the fwaudit that *generated the report*; the ``init`` section shows the
 version recorded in the manifest when the audit ran (they can differ, e.g.
 regenerating an older audit's report with a newer fwaudit).
 Each section is a module in `fw_audit/sections/` decorated with
-`@register` — the same pattern as steps, e.g. an upcoming `dbx` section that
-reads `bios/dbx-fill.txt` and flags the largest accepted size.
+`@register` — the same pattern as steps.  The **UEFI configuration**
+section runs `fwsetup check` on the collected `bios/firmware-attributes.json`
+against the fwsetup policy selected by the fwaudit policy file
+(`--policy`, default `policy/fwaudit.json`, whose `fwsetup_policy` points
+at `policy/fwsetup/`).  It fails on policy violations, warns on options the
+policy does not cover (writing `fwsetup-review.json` at the audit root for
+manual review), and prints the copy-pastable `fwsetup policy
+review`/`update` workflow.
 
 Must be run as root — `dmidecode` reads `/dev/mem` for the dumps, and the
 identity's `product_uuid` (`/sys/class/dmi/id/product_uuid`) is root-only
@@ -304,7 +314,7 @@ fwupdmgr get-bios-settings > bios-settings.json
 
 # Analyze against an existing policy
 fwsetup check bios-settings.json \
-    --policy policy.json --review review.json
+    --policy policy/fwsetup/ --review review.json
 
 # Edit review.json: move values into "accept" / "reject",
 # or set "wildcard": true to accept any value for that option.
@@ -312,22 +322,22 @@ fwsetup check bios-settings.json \
 fwsetup policy review --review review.json
 
 # Apply the reviewed decisions to the policy.
-fwsetup policy update --review review.json --policy policy.json --backup
+fwsetup policy update --review review.json --policy policy/fwsetup/default.json --backup
 
 # If the previous command shows unreviewed options, repeat the cycle or assume
 # they were left unreviewed on purpose because their value doesn't matter and
 # promote them to wildcard:
-fwsetup policy update --review review.json --policy policy.json --backup --wildcard-all
+fwsetup policy update --review review.json --policy policy/fwsetup/default.json --backup --wildcard-all
 
 # Pretty-print the policy (grouped values per option; wildcards last)
-fwsetup policy show --policy policy.json
+fwsetup policy show --policy policy/fwsetup/
 
 # Omit wildcard-only entries, or keep them inline, respectively:
-fwsetup policy show --policy policy.json --show-wildcards no
-fwsetup policy show --policy policy.json --show-wildcards inline
+fwsetup policy show --policy policy/fwsetup/ --show-wildcards no
+fwsetup policy show --policy policy/fwsetup/ --show-wildcards inline
 
 # Also write the policy as JSON (ordered per --show-wildcards):
-fwsetup policy show --policy policy.json --json out.json
+fwsetup policy show --policy policy/fwsetup/ --json out.json
 ```
 
 ### Reviewing interactively
@@ -381,7 +391,7 @@ All formats reconcile to the same policy keys: HP names options with `/` (e.g.
 compatibility (`Save!Restore GPT`); the parsers canonicalize that back to `/`
 so a single policy works across sources.
 
-### Policy database (`policy.json`)
+### Policy database (`policy/fwsetup/`)
 
 A JSON object keyed by normalized option path (the Linux `/attributes/` class
 segment is stripped, so `hp-bioscfg/attributes/Secure Boot` is keyed
