@@ -847,7 +847,9 @@ the default `policy/fwaudit.json`); below it the section FAILs.  The
 `bios/fwupd-hsi.txt` (ANSI codes stripped, trailing `!` ignored) is
 cross-checked against the recomputation — a disagreement WARNs.  The
 failed tests are listed per level like the `✘` lines of `fwupdmgr
-security`, using each attribute's `Name`.
+security`, using each attribute's `Name` — linked to its `Uri`
+documentation when the JSON carries one, with a blank line between the
+level blocks.
 
 The check-bearing sections above (`secure-boot`, `cpu`, `hsi`) report
 **SUCCESS** on a clean machine (not INFO, which is reserved for the

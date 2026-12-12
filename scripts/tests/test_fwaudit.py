@@ -2222,10 +2222,12 @@ class ReportTest(FwauditTestCase):
         '"enabled"},'
         '{"AppstreamId": "org.fwupd.hsi.Spi.ReplayProtection", "Name": "SPI '
         'replay protection", "HsiLevel": 3, "HsiResult": "not-supported", '
-        '"HsiResultSuccess": "enabled"},'
+        '"HsiResultSuccess": "enabled", "Uri": "https://fwupd.github.io/'
+        'libfwupdplugin/hsi.html#org.fwupd.hsi.Amd.SpiReplayProtection"},'
         '{"AppstreamId": "org.fwupd.hsi.EncryptedRam", "Name": "Encrypted '
-        'RAM", "HsiLevel": 4, "HsiResult": "encrypted", "HsiResultSuccess": '
-        '"encrypted"}]}')
+        'RAM", "HsiLevel": 4, "HsiResult": "not-supported", '
+        '"HsiResultSuccess": "encrypted", "Uri": "https://fwupd.github.io/'
+        'libfwupdplugin/hsi.html#org.fwupd.hsi.EncryptedRam"}]}')
 
     def write_hsi_attrs(self, text):
         path = os.path.join(self.host_dir(), "bios", "fwupd-hsi.json")
@@ -3034,7 +3036,7 @@ class ReportTest(FwauditTestCase):
 
     def test_hsi_below_policy_fails(self):
         run_cli(["init"], self._root)
-        self.write_hsi_attrs(self.HSI_JSON_BELOW)   # the HSI-3 SPI test fails
+        self.write_hsi_attrs(self.HSI_JSON_BELOW)   # HSI-3 and HSI-4 tests fail
         self.write_hsi_score_txt(2)
         rc, out, err = self.run_report(self.fwsetup_policy())
         self.assertEqual(rc, 0, err)
@@ -3043,9 +3045,19 @@ class ReportTest(FwauditTestCase):
         self.assertIn("Recomputed from `bios/fwupd-hsi.json`: **2**.", md)
         self.assertIn("the machine reaches **2** — below it.", md)
         self.assertIn("matches the recomputation.", md)
-        self.assertIn("#### HSI-3", md)
-        self.assertIn("- ✘ **SPI replay protection**: `not-supported` "
+        # failures listed per level, one blank line between the level
+        # blocks (so the next heading is not a lazy list item)
+        self.assertLess(md.index("#### HSI-3"), md.index("#### HSI-4"))
+        self.assertRegex(md, r"`not-supported` \(expected `enabled`\)\n\n"
+                             r"#### HSI-4")
+        # a failed test's name links to the attribute's Uri documentation
+        self.assertIn("- ✘ **[SPI replay protection](<https://fwupd.github.io/"
+                      "libfwupdplugin/hsi.html#org.fwupd.hsi.Amd."
+                      "SpiReplayProtection>)**: `not-supported` "
                       "(expected `enabled`)", md)
+        self.assertIn("- ✘ **[Encrypted RAM](<https://fwupd.github.io/"
+                      "libfwupdplugin/hsi.html#org.fwupd.hsi.EncryptedRam>)**: "
+                      "`not-supported` (expected `encrypted`)", md)
 
     def test_hsi_sanity_mismatch_warns(self):
         # Score passes, but the text report disagrees with the recomputation:
@@ -3064,7 +3076,7 @@ class ReportTest(FwauditTestCase):
 
     def test_hsi_policy_level_override(self):
         # A policy raising the bar fails; a lower target the machine meets
-        # succeeds — the default of 3 is only the fallback.
+        # succeeds — hsi_level is a mandatory policy field, not a constant.
         run_cli(["init"], self._root)
         self.write_hsi_attrs(self.HSI_JSON_OK)      # score 4
         self.write_hsi_score_txt(4)

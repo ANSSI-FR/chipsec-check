@@ -13,7 +13,8 @@ ANSI codes and trailing ``!`` ignored) must agree with the recomputation;
 a mismatch WARNs (data or parser drift) without stopping the report.
 The tests that did not reach their expected result are listed per HSI
 level — like the ``✘`` lines of ``fwupdmgr security``, using each
-attribute's ``Name``.
+attribute's ``Name`` — linked to the attribute's ``Uri`` documentation
+when one is present, with a blank line between the level blocks.
 
 Status: SUCCESS when the recomputed score meets the policy and matches the
 text report; WARN when an input (the JSON dump, the text dump or the
@@ -72,16 +73,16 @@ def hsi(report: Report) -> Tuple[str, SectionBody]:
         return FAIL if FAIL in statuses else WARN, lines
 
     score = max(a["HsiLevel"] for a in leveled)
-    by_level: Dict[int, List[Tuple[str, str, str]]] = {}
+    by_level: Dict[int, List[Tuple[str, str, str, Optional[str]]]] = {}
     for attr in leveled:
         result = attr.get("HsiResult")
         success = attr.get("HsiResultSuccess")
         if result != success:
             level = attr["HsiLevel"]
             score = min(score, level - 1)
-            by_level.setdefault(level, []).append(
-                (attr.get("Name") or attr.get("AppstreamId") or "?",
-                 str(result), str(success)))
+            by_level.setdefault(level, []).append((
+                attr.get("Name") or attr.get("AppstreamId") or "?",
+                str(result), str(success), attr.get("Uri")))
 
     lines.append("Recomputed from `bios/fwupd-hsi.json`: **%d**." % score)
     required = _policy_hsi_level(report, lines, statuses)
@@ -102,11 +103,14 @@ def hsi(report: Report) -> Tuple[str, SectionBody]:
         lines.append("### Failed tests by level")
         lines.append("")
         for level in sorted(by_level):
-            lines.append("#### HSI-%d" % level)
-            for name, result, success in by_level[level]:
+            note = "" if required is None else " (required)" if level <= required else " (not required)"
+            lines.append("#### HSI-%d%s" % (level, note))
+            lines.append("")
+            for name, result, success, uri in by_level[level]:
+                label = "[%s](<%s>)" % (name, uri) if uri else name
                 lines.append("- ✘ **%s**: `%s` (expected `%s`)"
-                             % (name, result, success))
-        lines.append("")
+                             % (label, result, success))
+            lines.append("")     # blank line between levels (and after)
 
     status = FAIL if FAIL in statuses else WARN if WARN in statuses else SUCCESS
     return status, lines
