@@ -1,6 +1,6 @@
 """collect-fwupd — fwupd's view of the firmware into ``bios/``.
 
-Runs the fwupd subcommands from dump_system — ``get-devices`` (installed
+Runs the fwupd subcommands — ``get-devices`` (installed
 firmware devices), ``security`` (HSI score) and ``get-bios-settings``
 (BIOS setup attributes) — each with its ``--json`` variant for
 machine-readable analysis.

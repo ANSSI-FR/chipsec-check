@@ -10,12 +10,11 @@ is deliberately **no fallback**: if the sysfs tree is absent or a required
 field is missing, ``read_dmi`` raises.
 
 The host directory is derived from ``sys_vendor``/``product_name``/
-``product_version`` — mirroring the historical ``dump_system``/``dump_bios``
-scripts, which use the **system version**, not the bios version.  Mind the
-mapping: ``product_version`` (DMI type 1 "Version"), not ``product_family``
-(a distinct field, often empty or coarser, occasionally identical-looking).
-``bios_version`` and ``system_uuid`` are recorded in the manifest but are not
-part of the path.
+``product_version`` — using the **system version**, not the bios version.
+Mind the mapping: ``product_version`` (DMI type 1 "Version"), not
+``product_family`` (a distinct field, often empty or coarser, occasionally
+identical-looking).  ``bios_version`` and ``system_uuid`` are recorded in
+the manifest but are not part of the path.
 
 The audit *data* that ``collect-dmi`` stores is still produced by dmidecode
 (``--dump-bin`` and the full text dump): only the identity is read from
@@ -56,9 +55,9 @@ class DmiError(Exception):
 def slug(value: str) -> str:
     """Make a firmware string usable as a single path component.
 
-    Matches the historical behavior of dump_system/dump_bios (``tr " " _``):
-    runs of whitespace become one ``_``.  Path separators and backslashes are
-    folded to ``_`` as well so the result always stays a safe single component.
+    Runs of whitespace collapse to one ``_`` (``tr " " _``).  Path
+    separators and backslashes are folded to ``_`` as well so the result
+    always stays a safe single component.
     """
     value = (value or "").strip()
     value = re.sub(r"[\s/\\]+", "_", value)
@@ -82,7 +81,7 @@ class DmiInfo:
     def model_dir(self) -> str:
         """Second path segment, e.g. ``20UGS45F00_ThinkPad_X13_Gen_1``.
 
-        ``<product-name>_<system-version>`` exactly as in dump_system/dump_bios.
+        The product name and system version joined by ``_``.
         """
         name = slug(self.product_name)
         version = slug(self.system_version)

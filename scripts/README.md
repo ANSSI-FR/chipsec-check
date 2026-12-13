@@ -112,7 +112,7 @@ fwaudit run rollback-custom-keys-switch  # between prepare and its reboot:
                                           # running OS; no-op when not armed
 fwaudit run collect-fwts                 # before the pivot: Firmware Test Suite
                                           # (slow; bios/fwts.txt.log) under the
-                                          # factory keys, as dump_system did
+                                          # factory keys
 ```
 
 Full design notes: see `DESIGN.fwaudit.md`.

@@ -1,4 +1,4 @@
-"""fwaudit - multi-boot firmware audit (replaces dump_system/dump_bios)."""
+"""fwaudit — multi-boot firmware audit."""
 
 from __future__ import annotations
 

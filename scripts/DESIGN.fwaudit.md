@@ -1,7 +1,6 @@
 # fwaudit — Multi-boot Firmware Audit: Design and Decisions
 
-`fwaudit` replaces the `mkosi.extra/usr/local/bin/dump_system` and `dump_bios`
-shell scripts with a modular Python tool that runs a sequence of *steps*,
+`fwaudit` is a modular Python tool that runs a sequence of *steps*,
 some of which require a reboot, records progress and collected files under a
 configurable root directory, and reports analysis/errors per step.
 
@@ -46,7 +45,7 @@ record design notes as steps get added.
   **manual** opt-in steps are `rollback-custom-keys-switch` — the undo,
   runnable only between prepare and its reboot (see "The custom-keys
   switch") — and `collect-fwts`, the slow Firmware Test Suite run just
-  before the pivot, under the factory keys (as in dump_system).
+  before the pivot, under the factory keys.
 - CLI: `fwaudit init | status | next | run [STEP] | skip [STEP] | report [DIR]` (see "The fwaudit report" below).
 - Output root configurable via `--root` (flag) or `$FWAUDIT_ROOT` (env),
   defaulting to `/srv`.
@@ -73,7 +72,7 @@ record design notes as steps get added.
   `journal-audit.txt` window, and per-tool version snapshots under
   `logs/versions/`.
 
-## 2. Host directory (matches dump_system/dump_bios)
+## 2. Host directory
 
 ```
 <root>/<vendor>/<model>/        # e.g. /srv/LENOVO/20UGS45F00_ThinkPad_X13_Gen_1
@@ -85,19 +84,18 @@ record design notes as steps get added.
 
 - `vendor`  = `system-manufacturer`, whitespace folded to `_`.
 - `model`   = `<system-product-name>_<system-version>` **system version**, not
-  the bios version (dump_system/dump_bios already did `<productname>_<systemversion>`;
-  e.g. product `20UGS45F00` + system version `ThinkPad X13 Gen 1`, while the
-  bios version `R1CET85W(1.54)` only appears in the manifest / logs).
+  the bios version (e.g. product `20UGS45F00` + system version
+  `ThinkPad X13 Gen 1`, while the bios version `R1CET85W(1.54)` only appears
+  in the manifest / logs).
 - `hardware/`, `bios/`, `logs/` are the pre-existing convention;
   `state/` is new and holds fwaudit housekeeping.  Everything outside
   `state/` is *by-products of the audit*; everything inside is *machine*.
   Other tools reading `srv/` should ignore `state/`.
 
 Sanitization (`fw_audit/dmi.py::slug`): runs of whitespace and of
-`/`/`\` are collapsed to a single `_`, mirrors `tr " " _` in the dump scripts.
-A trailing-underscore-free result keeps the historical names identical
-(e.g. `ThinkPad_X13_Gen_1`), so a dump-script tree and an fwaudit tree can
-share the same `srv/` namespace without collision.
+`/`/`\` are collapsed to a single `_`, mirroring `tr " " _`.  The
+trailing-underscore-free result keeps the names stable
+(e.g. `ThinkPad_X13_Gen_1`).
 
 ## 3. State
 
@@ -224,9 +222,9 @@ collection steps and lets each be re-run independently.
 
 ### The system-logs steps (multi-boot)
 
-The audit brackets the whole collection with two system-state snapshots that
-mirror the historical `dmesg > logs/dmesg.txt` / `journalctl -b 0 >
-logs/journal.txt` calls of dump_system:
+The audit brackets the whole collection with two system-state snapshots —
+`dmesg` and the current boot's journal (`journalctl -b 0`) — taken at each
+end:
 
 ```
 logs/dmesg-before.txt, logs/journal-before.txt    (collect-system-logs-before)
@@ -256,19 +254,19 @@ snapshots and boot index.
 
 ### The hardware step
 
-`collect-hardware` re-creates the "hardware reference" block of dump_system:
-`lshw`, `lsusb`, `lspci`, `lspci -vvvnn`, `lscpu` (all into `hardware/`),
-plus a machine-readable variant where the tool exposes one (`lshw -json`,
-`lscpu -J`, `lspci -vmm`, `lsusb -tv`).  These are *reference* dumps, not
-test inputs — analysis tools read them, nothing executes them.
+`collect-hardware` is the "hardware reference": `lshw`, `lsusb`, `lspci`,
+`lspci -vvvnn`, `lscpu` (all into `hardware/`), plus a machine-readable
+variant where the tool exposes one (`lshw -json`, `lscpu -J`, `lspci -vmm`,
+`lsusb -tv`).  These are *reference* dumps, not test inputs — analysis
+tools read them, nothing executes them.
 
-- `lspci.txt` keeps dump_system's filename but now holds only the short
-  listing: the huge `-vvvnn` register dump goes to its own
-  `lspci-verbose.txt` instead of being appended into the short list.
+- `lspci.txt` holds only the short listing: the huge `-vvvnn` register
+  dump goes to its own `lspci-verbose.txt` instead of being appended into
+  the short list.
 - dumps that coincide with other steps stay there: dmidecode lives in
   `collect-dmi`, `dmesg`/`journalctl` in the system-logs steps.  The
-  IOMMU and TPM dumps of dump_system are deliberately **not** collected
-  here: they belong to dedicated, separate steps (an IOMMU *audit* step
+  IOMMU and TPM evidence is deliberately **not** collected here: it belongs
+  to dedicated, separate steps (an IOMMU *audit* step
   driven by `fwupdmgr security` or log parsing, and a TPM step), not to
   the hardware reference.
 - Standalone hardware steps keep the firmware dumps (`collect-dmi`) and the
@@ -280,9 +278,8 @@ test inputs — analysis tools read them, nothing executes them.
 
 ### The fwupd step
 
-`collect-fwupd` dumps fwupd's view of the firmware into `bios/`: the three
-subcommands dump_system ran, each with its `--json` machine-readable
-variant:
+`collect-fwupd` dumps fwupd's view of the firmware into `bios/`: three
+subcommands, each with its `--json` machine-readable variant:
 
 ```
 bios/fwupd-devices.txt,      bios/fwupd-devices.json      (get-devices)
@@ -290,10 +287,10 @@ bios/fwupd-hsi.txt,          bios/fwupd-hsi.json          (security)
 bios/firmware-attributes.txt, bios/firmware-attributes.json (get-bios-settings)
 ```
 
-Only assigned textual names differ from dump_system (`fwupd.txt`→
-`fwupd-devices.txt`, `hsi.txt`→`fwupd-hsi.txt`); the sysfs side of the
-firmware attributes (`/sys/class/firmware-attributes`) is deliberately left
-out — it overlaps with the fwsetup tool and belongs to a dedicated step.
+Textual dump names follow their command (`fwupd-devices.txt`,
+`fwupd-hsi.txt`, `firmware-attributes.txt`); the sysfs side of the firmware
+attributes (`/sys/class/firmware-attributes`) is deliberately left out — it
+overlaps with the fwsetup tool and belongs to a dedicated step.
 
 ### The secure-boot keys step
 
@@ -306,10 +303,10 @@ bios/factory_keys/{pk,kek,db,dbx,mok,mokx}.txt   (mokutil -l --<key>)
 bios/factory_keys/summary.txt                    (mokutil -l -a --short)
 ```
 
-It replaces dump_system's `efi-readvar` loop: `efi-readvar` was missing
-from the historical image (the debug logs show `command not found` for
-every key) and only lists variables the kernel happens to expose, missing
-the shim MokList store entirely.  `mokutil` reads the UEFI variables
+mokutil replaces kernel-variable enumeration: `efi-readvar` only lists
+variables the kernel happens to expose (silent when a database is unset —
+and `command not found` in the image's toolset), missing the shim MokList
+store entirely.  `mokutil` reads the UEFI variables
 (PK/KEK/db/dbx) *and* the EFI MOK store (MOK/MOKX) in one tool, so the
 picture is complete even on Mok-booted machines.
 
@@ -467,7 +464,7 @@ the forensics mirror; interpreting variables belongs to dedicated steps
 returns `ESPIPE` — "Illegal seek"), and GNU `cp` insists on lseek()ing
 the source to size the copy, then writes an *empty* file for every
 variable where that fails (PK, KEK, db, dbx, MokListRT, …).  This is
-not a `chattr` matter; the historical dump_system `cp -r` line silently
+not a `chattr` matter; a historical `cp -r` collection silently
 damaged the corpus (e.g. an archived ODICE EliteBook has 21/289 efivar
 files at 0 bytes, `PK` included).  The step streams each file with
 Python's `shutil.copyfile` (the same pattern as the TPM event log
@@ -546,16 +543,15 @@ silently producing nothing.
 
 `collect-chipsec` runs the CHIPSEC platform security assessment
 (`chipsec_main`, installed in the image) once, as root and letting
-chipsec load its own kernel module (exactly as dump_system did),
-capturing the console transcript into `bios/chipsec.txt` and the
+chipsec load its own kernel module, capturing the console transcript into `bios/chipsec.txt` and the
 structured per-module results into `bios/chipsec.json` (`-j`); the
 CHIPSEC version snapshot goes to `logs/versions/chipsec_main.txt`
 (`-h`, since chipsec has no `--version`).
 
-The only difference from dump_system is the artifact set: the historical
-`chipsec_v…` markdown report is replaced by the `.json` results + `.txt`
-transcript (the transcript name follows the other collected files), and
-parsing/reporting is the analysis milestone's job (see §7).
+The historical `chipsec_v…` markdown report gives way to the `.json`
+results + `.txt` transcript (the transcript name follows the other
+collected files), and parsing/reporting is the analysis milestone's job
+(see §7).
 
 **chipsec's exit code is result data, not a step failure.**  The code is
 a bitfield (bit 3 FAIL, bit 4 ERROR, bit 5 EXCEPTION…), and chipsec
@@ -570,7 +566,7 @@ later step.
 
 ### The firmware dump step
 
-`dump-firmware` transposes the `dump_bios` SPI-flash dumps into `bios/`.
+`dump-firmware` dumps the SPI flash into `bios/`.
 The CPU family — recorded at `init` in the manifest's `cpu.vendor` (from
 `read_cpu_vendor()`, see `fw_audit/cpu.py`) — selects the path, because
 Intel and AMD expose their flash differently:
@@ -581,15 +577,14 @@ AMD:    chipsec_util mem read 0xFF000000   0xFFFFFF   bios/spibios_16MB_v<ver>.b
         chipsec_util mem read 0xFD00000000 0x3FFFFFF  bios/spibios_64MB_v<ver>.bin
 ```
 
-Commands, addresses and sizes are kept verbatim from dump_bios; the file
-names follow it too (mem2/mem3 renamed to their window sizes).  The two
-AMD `mem read` regions are the physical-memory windows where AMD maps
-the SPI flash (top of the 4 GB space, and the 40-bit MMIO hole).
-dump_bios's `dump-mtd-ifd.py` (the `/dev/mtd0` ``BIOS`` device is never
-exposed on AMD — broken in practice) and its useless 1 MB low-memory
-read (mem1) are deliberately dropped.  `chipsec_util -h` is probed into
-`logs/versions/`.  Everything runs as root with chipsec loading its own
-kernel module, exactly as in dump_bios.
+Commands, addresses and sizes are fixed by the firmware layout; the file
+names carry their window sizes (mem2/mem3 → 16MB/64MB).  The two AMD
+`mem read` regions are the physical-memory windows where AMD maps the SPI
+flash (top of the 4 GB space, and the 40-bit MMIO hole).  The MTD path
+(`/dev/mtd0` ``BIOS`` — never exposed on AMD, broken in practice) and a
+useless 1 MB low-memory read (mem1) are deliberately dropped.
+`chipsec_util -h` is probed into `logs/versions/`.  Everything runs as
+root with chipsec loading its own kernel module.
 
 The images are *binary* dumps: the tools write the files themselves, so
 the commands never use `to_file` (which would overwrite the image with
@@ -599,17 +594,17 @@ collection artifact), unlike chipsec_main's bitfield which is result
 data.  An unknown CPU vendor fails with a message rather than guessing a
 path.  The dump list is a pure function
 (`fw_audit/steps/dump_firmware.py::firmware_dumps(vendor, version, dest)`)
-so the transposition is pinned by unit tests.
+so the dump plan is pinned by unit tests.
 
 ### The firmware analysis step
 
-`analyze-firmware` is where dump_bios's fwhunt loop *moved* (a separate
-commit so a dump can be taken without re-running the scans): it runs
-`fwhunt_scan_analyzer.py scan-firmware -d <rules> <image>` over every
+`analyze-firmware` is the FwHunt scan phase, split into its own step (a
+separate commit so a dump can be taken without re-running the scans): it
+runs `fwhunt_scan_analyzer.py scan-firmware -d <rules> <image>` over every
 non-empty `bios/spibios_*.bin`, writing one report per image under
-`bios/fwhunt/` (the historical dump_bios concatenated all scans into a
-single `bios/fwhunt.txt`; per-image reports keep independent dumps
-separable — `cat bios/fwhunt/*.txt` recovers the combined view).  Empty
+`bios/fwhunt/` (historically every scan was concatenated into a single
+`bios/fwhunt.txt`; per-image reports keep independent dumps separable —
+`cat bios/fwhunt/*.txt` recovers the combined view).  Empty
 dumps (a failed `mem read`) are skipped with a note.
 
 The rules directory defaults to `/usr/local/lib/fwhunt/rules` (where the
@@ -973,9 +968,9 @@ and `chipsec` sections above.
 2. **Manifest-based write guard**: all dumps happen before
    `save_manifest()`, so a failed init leaves no "initialized" trail.
 3. **`logs/` vs `state/`**: `logs/fwaudit.log` holds the terminal trace and
-   `logs/` the system-log dumps (`dmesg-*.txt`, `journal-*.txt`) — the
-   historical `dump_system.txt`-style *run summaries* — while `logs/steps/`
-   holds the append-only raw per-step output.  Everything under `state/`
+   `logs/` the system-log dumps (`dmesg-*.txt`, `journal-*.txt`) — *run
+   summaries* — while `logs/steps/` holds the append-only raw per-step
+   output.  Everything under `state/`
    is pure fwaudit housekeeping (identity, progress, skip list).
    Decision pending on whether per-step summary artifacts (e.g.
    `logs/<step>.txt` with a checked-output summary) get recreated.
@@ -987,7 +982,7 @@ and `chipsec` sections above.
    still suffices; no dependency mechanism re-introduced.
 5. **Root split per vendor**: `--root` selects the *top* of the tree; when
    collecting on several machines of different vendors a shared root carries
-   all of them, keyed by their identity — same as the dump scripts.
+   all of them, keyed by their identity — one directory per machine.
 6. **Analysis/error reporting**: the `report` command (section 7) analyzes
    the collected files directly, so steps still only return an exit code;
    the `Step.result` placeholder remains unused.
@@ -999,11 +994,11 @@ and `chipsec` sections above.
    journal (default for disk installs).  Not yet handled: detecting a
    volatile journal and telling the operator the intermediate boots were
    lost.
-9. **IOMMU stays a separate audit step**: dump_system collected `iommu.txt`
-   in its hardware block; fwaudit audits IOMMU in a dedicated testing step
-   (via `fwupdmgr security` and/or log parsing).  Not implemented yet.
-   (The TPM, the other dump_system hardware-block item, was moved to its own
-   `collect-tpm` step.)  Open on the hardware reference side: whether
+9. **IOMMU stays a separate audit step**: fwaudit audits IOMMU in a
+   dedicated testing step (via `fwupdmgr security` and/or log parsing), not
+   as a static `hardware/` dump; the TPM evidence likewise belongs to its
+   own `collect-tpm` step.  Not implemented yet.  Open on the hardware
+   reference side: whether
    `hardware/` should also hold `lsblk -J` (block storage, JSON) and
    `uname -a` as extras.
 10. **Missing tools hard-fail by design**: `collect-hardware` returns rc 127
@@ -1012,9 +1007,9 @@ and `chipsec` sections above.
     bug to fix there (the image already ships lshw, pciutils, usbutils,
     util-linux, tpm2-tools).
 11. **Future fwupd subcommands** (suggested, not collected): `fwupdmgr
-    --version` (tool context; dump_system appended it to `hsi.txt`),
-    `get-updates` (available firmware updates), `get-history` (update
-    history), `get-approved-firmware` (approved update hashes) and
+    --version` (tool context), `get-updates` (available firmware updates),
+    `get-history` (update history), `get-approved-firmware` (approved
+    update hashes) and
     `get-plugins`.  A future step also owns the raw
     `/sys/class/firmware-attributes` sysfs copy (overlaps with the fwsetup
     tool).
@@ -1034,8 +1029,8 @@ and `chipsec` sections above.
     detectable.
 13. **Secure-boot keys**: `collect-factory-keys` uses `mokutil -l --<key>`
     per database (pk/kek/db/dbx/mok/mokx) plus `mokutil -l -a --short` into
-    `bios/factory_keys/` instead of dump_system's `efi-readvar` loop (absent
-    from the historical image, and blind to the shim MokList anyway), and
+    `bios/factory_keys/` instead of kernel-variable enumeration — absent
+    from the image's toolset, and blind to the shim MokList anyway — and
     additionally mirrors the raw `dbx`/`db`/`KEK`/`PK` payloads into the
     same directory as `*.esl` for the restore step.  The
     per-database dump is shared (`fw_audit/steps/_secure_boot_keys.py::
@@ -1056,13 +1051,13 @@ and `chipsec` sections above.
 15. **efivars**: `collect-efivars` mirrors `/sys/firmware/efi/efivars`
     into `bios/efivars/` byte-verbatim.  `cp` is unusable (efivarfs is
     not seekable — `ESPIPE`/"Illegal seek" — and GNU `cp` then writes an
-    *empty* file: the dump_system `cp -r` line damaged the historical
-    corpus, e.g. a 0-byte PK).  Files are streamed with
+    *empty* file: a historical `cp -r` collection damaged the corpus, e.g.
+    a 0-byte PK).  Files are streamed with
     `shutil.copyfile` (no lseek).  Missing efivarfs or unreadable entries
     fail the step; `$FWAUDIT_EFIVARS` overrides the path (tests).
 16. **chipsec**: `collect-chipsec` runs `chipsec_main -v -j …` into
     `bios/chipsec.txt`/`.json` as root (chipsec loads its own kernel
-    module, as in dump_system).  chipsec's exit code is a result
+    module).  chipsec's exit code is a result
     bitfield, routinely non-zero on unsupported platforms (AMD / recent
     Intel): the step returns 0 whenever artifacts exist (127 only when
     the binary is missing).  The transcript is parsed for chipsec's
@@ -1071,24 +1066,23 @@ and `chipsec` sections above.
     untrustworthy, and the operator should know before reading them —
     while still returning 0.  Surfacing meaningful per-module FAILs
     remains a later analysis step's job.
-17. **dump-firmware** transposes dump_bios's SPI-flash dumps, selecting
-    Intel `spi dump` vs AMD two `mem read` regions (16 MB window at
-    0xFF000000, 64 MB at 0xFD00000000 — named after their window sizes)
-    by the init-recorded `cpu.vendor`.  `dump-mtd-ifd.py` and the 1 MB
-    low read of dump_bios are dropped: the MTD ``BIOS`` device is never
-    exposed on AMD in practice, and 1 MB is useless.  A dump that fails
-    or produces nothing fails the step (these are binary dumps, so
-    `to_file` is never used).  Not transposed from dump_bios:
-    `dmesg -n 1` (suppresses the kernel console — a live-host side
-    effect, not a collection) and `ls -lsth` (the produced dumps are
-    listed with sizes in the step log instead).
-18. **analyze-firmware**: the fwhunt loop of dump_bios, split into its own
-    step (and commit).  Reports per image under `bios/fwhunt/` instead of
-    the historical single `bios/fwhunt.txt`; empty dumps (failed
-    `mem read`s) are skipped.  `scan-firmware` exit codes are result data
+17. **dump-firmware**: selects Intel `spi dump` vs AMD's two `mem read`
+    regions (16 MB window at 0xFF000000, 64 MB at 0xFD00000000 — named
+    after their window sizes) by the init-recorded `cpu.vendor`.  The MTD
+    ``BIOS`` device (`/dev/mtd0` — never exposed on AMD in practice) and a
+    useless 1 MB low-memory read are dropped.  A dump that fails or
+    produces nothing fails the step (these are binary dumps, so `to_file`
+    is never used).  Also not collected: `dmesg -n 1` (suppresses the
+    kernel console — a live-host side effect, not a collection) and
+    `ls -lsth` (the produced dumps are listed with sizes in the step log
+    instead).
+18. **analyze-firmware**: the FwHunt scan phase, split into its own step
+    (and commit).  Reports per image under `bios/fwhunt/` instead of the
+    historical single `bios/fwhunt.txt`; empty dumps (failed `mem read`s)
+    are skipped.  `scan-firmware` exit codes are result data
     (1 = "no modules found"), as with chipsec_main.  Rules dir
-    `/usr/local/lib/fwhunt/rules` is env-overridable and checked against
-    dump_bios's hidden assumptions.  The exact rules directory is
+    `/usr/local/lib/fwhunt/rules` is env-overridable and verified to exist.
+    The exact rules directory is
     **snapshotted before scanning** — `fw_audit/versions.snapshot_dir`
     hashes every file into `logs/versions/fwhunt_rules.txt`, with a
     `tree-sha256` over the sorted listing, so a later rules upgrade that
@@ -1096,10 +1090,9 @@ and `chipsec` sections above.
     *Suggested, not implemented*: record sha256 of each `spibios_*.bin`
     (the future post-custom-keys dump then reports whether the firmware
     blob changed).
-18b. **collect-fwts** (manual, opt-in, pre-pivot): the Firmware Test Suite
-    restored from dump_system's `FAST_MODE`-gated run —
-    `fwts --batch --utils -f -r bios/fwts.txt` — a slow sweep of 150+
-    batch tests.  fwts appends `.log` to the `-r` target (the backup shows
+18b. **collect-fwts** (manual, opt-in, pre-pivot): the Firmware Test Suite —
+     `fwts --batch --utils -f -r bios/fwts.txt` — a slow sweep of 150+
+     batch tests.  fwts appends `.log` to the `-r` target (the backup shows
     `bios/fwts.txt.log`), and its exit code is result data: non-zero means
     a test failed or warned, which is a *finding* in the results file, so
     the step succeeds as long as the artifact exists (0, or 127 when the

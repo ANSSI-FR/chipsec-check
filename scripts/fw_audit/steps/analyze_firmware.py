@@ -2,10 +2,10 @@
 
 Runs ``fwhunt_scan_analyzer.py scan-firmware -d <rules>`` over every
 non-empty ``bios/spibios_*.bin`` produced by ``dump-firmware``, writing one
-report per image into ``bios/fwhunt/<image>.txt``.  (The historical
-dump_bios loop concatenated every scan into a single ``bios/fwhunt.txt``;
-per-image reports keep the outputs of independent dumps separable, and
-``cat bios/fwhunt/*.txt`` still recovers the historical combined view.)
+report per image into ``bios/fwhunt/<image>.txt``.  (Historically every
+scan was concatenated into a single ``bios/fwhunt.txt``; per-image reports
+keep the outputs of independent dumps separable, and
+``cat bios/fwhunt/*.txt`` still recovers the combined view.)
 Empty dumps are skipped: a failed ``mem read`` in dump-firmware leaves a
 0-byte file that would waste a scan and pollute the analysis.
 
@@ -37,7 +37,7 @@ from ..versions import log_version, snapshot_dir
 
 STEP = "analyze-firmware"
 
-#: Where the FwHunt rules live (dump_bios hardcoded this same path).
+#: The default FwHunt rules directory in the audit image.
 DEFAULT_RULES = Path("/usr/local/lib/fwhunt/rules")
 
 #: Env var naming the FwHunt rules directory ($FWAUDIT_FWHUNT_RULES).

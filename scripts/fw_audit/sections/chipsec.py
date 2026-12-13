@@ -1,10 +1,10 @@
 """chipsec — the CHIPSEC platform hardening test results.
 
 The ``collect-chipsec`` step saves chipsec_main's per-module results into
-``bios/chipsec.json`` (``{"<module>": {"result": "<status>"}}``); the
-historical dump_system wrote a per-version markdown summary
+``bios/chipsec.json`` (``{"<module>": {"result": "<status>"}}``), or — for
+audits taken before the JSON layout — a per-version markdown summary
 (``bios/chipsec_v…``, ``# <status>:<count>`` lines with ``#### <module>``
-entries) instead.  The section summarizes the result counts from whichever
+entries).  The section summarizes the result counts from whichever
 report is present and lists the modules behind the failing (and
 warning/failed-to-run) results.  A transcript (``bios/chipsec.txt``, or
 the historical ``bios/chipsec.log``) is additionally checked for

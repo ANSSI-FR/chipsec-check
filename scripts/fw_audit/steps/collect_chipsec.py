@@ -1,16 +1,15 @@
 """collect-chipsec — run the CHIPSEC platform hardening tests into ``bios/``.
 
-Runs ``chipsec_main`` (the CHIPSEC platform security assessment), as
-dump_system did, capturing the human-readable console transcript into
+Runs ``chipsec_main`` (the CHIPSEC platform security assessment),
+capturing the human-readable console transcript into
 ``bios/chipsec.txt`` and the structured per-module results into
 ``bios/chipsec.json`` (``-j``).  The tool's version snapshot lands in
 ``logs/versions/chipsec_main.txt``.
 
-Flags differ from dump_system on purpose: the historical per-version
-markdown report (``chipsec_v…``) is replaced by the ``.json`` results +
-``.txt`` transcript, and the transcript name follows the other collected
-files (``*.txt``).  chipsec runs as root and loads its own kernel module,
-exactly as in dump_system.
+The historical per-version markdown report (``chipsec_v…``) is replaced by
+the ``.json`` results + ``.txt`` transcript, and the transcript name follows
+the other collected files (``*.txt``).  chipsec runs as root and loads its
+own kernel module.
 
 **chipsec's exit code is data, not a step failure.**  chipsec almost
 always exits non-zero: the code is a bitfield (bit 3 FAIL, bit 4 ERROR,

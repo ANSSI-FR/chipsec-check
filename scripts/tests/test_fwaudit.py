@@ -925,7 +925,7 @@ class CliEndToEndTest(FwauditTestCase):
         run_cli(["init"], self._root)
         rc, out, err = run_cli(["run"], self._root)
         self.assertEqual(rc, 0)
-        # text dumps, dump_system's command set
+        # text dumps, the hardware reference command set
         self.assertEqual(self.read_file("hardware/lshw.txt"), "FAKE LSHW\n")
         self.assertEqual(self.read_file("hardware/lsusb.txt"), "FAKE LSUSB\n")
         self.assertEqual(self.read_file("hardware/lspci.txt"), "FAKE LSPCI\n")
@@ -962,7 +962,7 @@ class CliEndToEndTest(FwauditTestCase):
         rc, out, err = run_cli(["run"], self._root)
         self.assertEqual(rc, 0)
         # factory keys: one mokutil -l --<key> listing per key, plus the
-        # -l -a --short summary (mokutil replaces dump_system's efi-readvar)
+        # -l -a --short summary (the certificate-named listing)
         for name, key in {"pk": "PK", "kek": "KEK", "db": "DB", "dbx": "DBX",
                           "mok": "MOK", "mokx": "MOKX"}.items():
             self.assertEqual(
@@ -1278,7 +1278,7 @@ class CliEndToEndTest(FwauditTestCase):
     # -- collect-fwts (manual, pre-pivot) -------------------------------------
 
     def test_collect_fwts_is_manual_and_skipped_by_default_chain(self):
-        # fwts is slow (FAST_MODE-gated in dump_system): opt-in only
+        # fwts is slow (150+ batch tests): opt-in only
         run_cli(["init"], self._root)
         rc, out, err = run_cli(["run"], self._root)
         self.assertEqual(rc, 0)
@@ -4496,7 +4496,7 @@ class FirmwarePlanTest(unittest.TestCase):
 
     def test_intel_single_spi_dump(self):
         argv, path = self.plan("Intel")[0]
-        # the exact dump_bios Intel command line, filenames included
+        # the exact Intel SPI dump command line, filenames included
         self.assertEqual(argv, ["chipsec_util", "-v", "spi", "dump",
                                 "/bios/spibios_chipsec_vR1CET85W(1.54).bin"])
         self.assertEqual(path, Path(

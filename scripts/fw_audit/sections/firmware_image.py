@@ -14,9 +14,9 @@ Two subsections under one section heading:
   every non-empty dump, writing one report per image into
   ``bios/fwhunt/<image>.txt`` (a ``# fwhunt_scan_analyzer.py …`` header
   followed by one ``Scanner result …`` line per rule — reviewed, not a step
-  failure).  The historical dump_bios loop concatenated every scan into a
-  single ``bios/fwhunt.txt`` (``*** fwhunt_scan_analyzer.py … ***``
-  section headers); both layouts are understood.
+  failure).  A historical combined ``bios/fwhunt.txt`` (``*** fwhunt_scan_analyzer.py … ***``
+  section headers, one block per image) is understood as well; both layouts
+  are parsed.
 
 Status: SUCCESS when every dump is non-empty and was scanned and no FwHunt
 rule triggered; WARN when a dump could not be dumped or scanned; FAIL when

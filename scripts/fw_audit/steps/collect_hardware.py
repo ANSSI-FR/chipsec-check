@@ -1,12 +1,12 @@
 """collect-hardware — reference snapshot of the OS-visible hardware.
 
-Runs the device/CPU enumeration commands from dump_system (lshw, lsusb,
+Runs the device/CPU enumeration commands (lshw, lsusb,
 lspci, lspci -vvvnn, lscpu) into ``hardware/``.  These are *reference* dumps
 for human/analysis use, not test inputs; where the tools expose one, a
 machine-readable variant is stored next to the text dump (``lshw -json``,
 ``lscpu -J``, ``lspci -vmm``, ``lsusb -tv``).  The ``-vvvnn`` register dump
 gets its own ``lspci-verbose.txt`` so the short ``lspci.txt`` listing stays
-readable (dump_system concatenated the two).
+readable.
 """
 
 from __future__ import annotations

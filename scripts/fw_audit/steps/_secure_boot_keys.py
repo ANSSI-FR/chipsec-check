@@ -15,10 +15,12 @@ needs.  Keeping the per-key dump here (not in the step
 modules) is what lets both share it, mirroring ``_system_logs.py`` for the
 before/after log snapshots.
 
-mokutil replaces dump_system's ``efi-readvar`` loop: efi-readvar only reads
-Kernel-variables-that-happen-to-exist (silent when a database is unset,
-missing entirely from the historical mkosi image) whereas mokutil also
-surfaces the shim MOK/MOKX store, and ``--short`` names the certificates.
+mokutil replaces kernel-variable enumeration: `efi-readvar` only listed
+variables the kernel happens to expose (silent when a database is unset —
+and `command not found` in the image's toolset), missing the shim MokList
+store entirely.  `mokutil` reads the UEFI variables (PK/KEK/db/dbx) *and*
+the EFI MOK store (MOK/MOKX) in one tool, so the picture is complete even
+on Mok-booted machines.
 """
 
 from __future__ import annotations
