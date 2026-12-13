@@ -138,6 +138,47 @@ class Report:
             return None
 
 
+def add_references(lines: List[str], report: Report, *paths) -> None:
+    """Append a ``#### References {.unnumbered}`` block to a section body.
+
+    ``paths`` name the audit files that subsection assessed — each a
+    ``host_dir``-relative string, a tuple of path components, or an
+    absolute ``Path``.  Only files that actually exist get a link, so a
+    subsection warning over missing inputs shows no references.  Links are
+    comma-separated, ``[`<file name>`](<relative-path>)``, so they work
+    from the report in a browser next to the audit directory.
+    """
+    links = []
+    seen = set()
+    for item in paths:
+        if item is None:
+            continue
+        if isinstance(item, (tuple, list)):
+            path = report.host_dir.joinpath(*item)
+        else:
+            path = Path(item)
+            if not path.is_absolute():
+                path = report.host_dir / path
+        if not path.is_file():
+            continue
+        try:
+            rel = path.relative_to(report.host_dir).as_posix()
+        except ValueError:
+            rel = path.as_posix()
+        if rel in seen:
+            continue
+        seen.add(rel)
+        links.append("[`%s`](<%s>)" % (path.name, rel))
+    if not links:
+        return
+    if lines and lines[-1] != "":
+        lines.append("")
+    lines.append("#### References {.unnumbered}")
+    lines.append("")
+    lines.append(", ".join(links))
+    lines.append("")
+
+
 # -- running and rendering ----------------------------------------------------
 
 def _as_lines(body: SectionBody) -> List[str]:

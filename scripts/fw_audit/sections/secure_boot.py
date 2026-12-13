@@ -29,7 +29,8 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 from ..policy import dbx_min_size, load_policy
-from ..report import FAIL, SUCCESS, WARN, Report, SectionBody, register
+from ..report import (FAIL, SUCCESS, WARN, Report, SectionBody,
+                      add_references, register)
 
 #: The fwupd HSI attribute id for Secure Boot (must read ``enabled``).
 _HSI_SECURE_BOOT = "org.fwupd.hsi.Uefi.SecureBoot"
@@ -114,10 +115,12 @@ def _factory_keys(report: Report, lines: List[str],
                      "`collect-factory-keys` step); the default-boot keys "
                      "cannot be shown.")
         lines.append("")
+        add_references(lines, report, ("bios", "factory_keys", "summary.txt"))
         statuses.append(WARN)
         return
     _key_bullets(_parse_summary(text), lines)
     lines.append("")
+    add_references(lines, report, ("bios", "factory_keys", "summary.txt"))
 
 
 def _hsi(report: Report, lines: List[str], statuses: List[str]) -> None:
@@ -136,6 +139,8 @@ def _hsi(report: Report, lines: List[str], statuses: List[str]) -> None:
                      "enforced at boot." % label)
         statuses.append(FAIL)
     lines.append("")
+    add_references(lines, report, ("bios", "fwupd-hsi.json"),
+                   ("bios", "fwupd-hsi.txt"))
 
 
 def _hsi_secure_boot(report: Report) -> Tuple[Optional[bool], str]:
@@ -178,6 +183,8 @@ def _custom_keys(report: Report, lines: List[str],
                      "`collect-custom-keys` step): the custom-keys switch "
                      "cannot be shown or verified.")
         lines.append("")
+        add_references(lines, report, ("bios", "custom_keys", "summary.txt"),
+                       ("bios", "bootctl.txt"))
         statuses.append(WARN)
         return
     sec = _parse_summary(text)
@@ -192,6 +199,8 @@ def _custom_keys(report: Report, lines: List[str],
         lines.append("no `bios/bootctl.txt` (the `check-no-shim` step): the "
                      "boot state under the custom keys cannot be verified.")
         lines.append("")
+        add_references(lines, report, ("bios", "custom_keys", "summary.txt"),
+                       ("bios", "bootctl.txt"))
         statuses.append(WARN)
         return
     line = _secure_boot_line(bootctl)
@@ -207,6 +216,8 @@ def _custom_keys(report: Report, lines: List[str],
                      "`Secure Boot: enabled (user)`." % line)
         statuses.append(FAIL)
     lines.append("")
+    add_references(lines, report, ("bios", "custom_keys", "summary.txt"),
+                   ("bios", "bootctl.txt"))
 
 
 def _secure_boot_line(text: str) -> Optional[str]:
@@ -225,6 +236,8 @@ def _dbx(report: Report, lines: List[str], statuses: List[str]) -> None:
         lines.append("no `bios/dbx-fill.txt` (the `check-dbx-max-size` "
                      "step): the dbx write capacity was not measured.")
         lines.append("")
+        add_references(lines, report, ("bios", "dbx-fill.txt"),
+                       report.policy)
         statuses.append(WARN)
         return
     largest = _largest_accepted(fill)
@@ -232,6 +245,8 @@ def _dbx(report: Report, lines: List[str], statuses: List[str]) -> None:
         lines.append("`bios/dbx-fill.txt` records **no successful** dbx "
                      "write.")
         lines.append("")
+        add_references(lines, report, ("bios", "dbx-fill.txt"),
+                       report.policy)
         statuses.append(FAIL)
         return
     required = _policy_dbx_min(report, lines)
@@ -240,6 +255,8 @@ def _dbx(report: Report, lines: List[str], statuses: List[str]) -> None:
         lines.append("The dbx accepted up to **%d KiB** of new entries "
                      "during the audit." % largest)
         lines.append("")
+        add_references(lines, report, ("bios", "dbx-fill.txt"),
+                       report.policy)
         statuses.append(WARN)
         return
     if largest >= required:
@@ -252,6 +269,7 @@ def _dbx(report: Report, lines: List[str], statuses: List[str]) -> None:
                      % (largest, required))
         statuses.append(FAIL)
     lines.append("")
+    add_references(lines, report, ("bios", "dbx-fill.txt"), report.policy)
 
 
 def _largest_accepted(text: str) -> Optional[int]:

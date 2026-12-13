@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Tuple
 
-from ..report import INFO, Report, SectionBody, register
+from ..report import INFO, Report, SectionBody, add_references, register
 
 
 def _field(dmi: dict, name: str, default: str = "unknown") -> str:
@@ -40,4 +40,5 @@ def init(report: Report) -> Tuple[str, SectionBody]:
         % (report.manifest.get("fwaudit") or "?"),
         "| Audit directory | `%s` |" % report.host_dir,
     ]
+    add_references(lines, report, ("state", "manifest.json"))
     return INFO, lines

@@ -243,7 +243,11 @@ Each section renders under a `title` (headings and summary; default: the
 dashed module name) — `init` shows as **Audited machine**.  Each section
 name in the summary links to its section; every section heading carries its
 id as a heading attribute (`## Audited machine — INFO {#init}`,
-`secure-boot`, …), which is the link's target.
+`secure-boot`, …), which is the link's target.  Each subsection ends with a
+`#### References {.unnumbered}` block listing — as comma-separated markdown
+links, relative to the report — the audit files that subsection assessed
+(`add_references` in `fw_audit/report.py`); only files that exist are
+linked.
 Two fwaudit versions are shown: ``__version__`` in the document header is
 the fwaudit that *generated the report*; the ``init`` section shows the
 version recorded in the manifest when the audit ran (they can differ, e.g.

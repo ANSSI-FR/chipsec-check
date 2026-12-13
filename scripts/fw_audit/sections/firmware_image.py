@@ -29,7 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from ..report import FAIL, SUCCESS, WARN, Report, SectionBody, register
+from ..report import (FAIL, SUCCESS, WARN, Report, SectionBody,
+                      add_references, register)
 
 #: The command inside a report (or section) header marking one
 #: ``scan-firmware`` invocation over one image.
@@ -119,6 +120,9 @@ def firmware_image(report: Report) -> Tuple[str, SectionBody]:
             lines.append("Every firmware image was dumped non-empty and "
                          "scanned.")
             lines.append("")
+    add_references(lines, report,
+                   *[report.path("bios", name) for name, _ in dumps],
+                   *_report_paths(report))
 
     # -- the known vulnerabilities --------------------------------------------
     if scans:
@@ -145,6 +149,7 @@ def firmware_image(report: Report) -> Tuple[str, SectionBody]:
                          % (total, "" if total == 1 else "s",
                             len(images), "" if len(images) == 1 else "s"))
             lines.append("")
+        add_references(lines, report, *_report_paths(report))
 
     status = (FAIL if FAIL in statuses
               else WARN if WARN in statuses else SUCCESS)
@@ -164,11 +169,9 @@ def _dumps(report: Report) -> List[Tuple[str, int]]:
 
 def _report_text(report: Report) -> Tuple[Optional[str], str]:
     """The concatenated FwHunt reports, preferring the per-image directory."""
-    fwhunt_dir = report.path("bios", "fwhunt")
-    if fwhunt_dir.is_dir():
+    if _report_paths(report):
         chunks = []
-        for path in sorted(p for p in fwhunt_dir.iterdir()
-                           if p.is_file() and p.suffix == ".txt"):
+        for path in _report_paths(report):
             try:
                 chunks.append(path.read_text(encoding="utf-8",
                                              errors="replace"))
@@ -180,6 +183,19 @@ def _report_text(report: Report) -> Tuple[Optional[str], str]:
     if raw is not None:
         return raw, "`bios/fwhunt.txt`"
     return None, "`bios/fwhunt.txt`"
+
+
+def _report_paths(report: Report) -> List[Path]:
+    """The FwHunt report file(s) the section actually reads (per-image
+    directory, else the historical combined ``bios/fwhunt.txt``)."""
+    fwhunt_dir = report.path("bios", "fwhunt")
+    if fwhunt_dir.is_dir():
+        paths = sorted(p for p in fwhunt_dir.iterdir()
+                       if p.is_file() and p.suffix == ".txt")
+        if paths:
+            return paths
+    path = report.path("bios", "fwhunt.txt")
+    return [path] if path.is_file() else []
 
 
 def _split_scans(raw: str) -> List[_Scan]:

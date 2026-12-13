@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from ..report import FAIL, SUCCESS, WARN, Report, SectionBody, register
+from ..report import (FAIL, SUCCESS, WARN, Report, SectionBody,
+                      add_references, register)
 
 #: chipsec's summary buckets, in the order chipsec_main prints them.
 CATEGORIES = ("Passed", "Failed", "Error", "Warning", "Information",
@@ -111,6 +113,7 @@ def chipsec(report: Report) -> Tuple[str, SectionBody]:
                      "`bios/chipsec_v*.md`): the CHIPSEC tests cannot be "
                      "summarized.")
         lines.append("")
+        add_references(lines, report, *_reference_files(report))
         return WARN, lines
 
     lines.append("Result counts (from %s):" % source)
@@ -157,7 +160,17 @@ def chipsec(report: Report) -> Tuple[str, SectionBody]:
 
     status = (FAIL if FAIL in statuses
               else WARN if WARN in statuses else SUCCESS)
+    add_references(lines, report, *_reference_files(report))
     return status, lines
+
+
+def _reference_files(report: Report) -> List[Path]:
+    """The chipsec evidence files: the per-module report (JSON or historical
+    summary) and the transcript checked for unsupported platforms."""
+    return ([report.path("bios", "chipsec.json")]
+            + sorted(report.path("bios").glob("chipsec_v*.md"))
+            + [report.path("bios", "chipsec.txt"),
+               report.path("bios", "chipsec.log")])
 
 
 def _results(report: Report) -> Tuple[Optional[Dict[str, List[str]]], str]:

@@ -2310,6 +2310,9 @@ class ReportTest(FwauditTestCase):
         self.assertIn("R1CET85W(1.54)", md)         # bios version
         self.assertIn("Intel", md)                  # CPU family
         self.assertIn("Audit directory", md)
+        # the init section links the evidence: state/manifest.json
+        self.assertIn("#### References {.unnumbered}", md)
+        self.assertIn("[`manifest.json`](<state/manifest.json>)", md)
         # one-shot: no progress bookkeeping touched
         self.assertFalse(os.path.exists(os.path.join(
             self.host_dir(), "state", "done", "report")))
@@ -2367,6 +2370,32 @@ class ReportTest(FwauditTestCase):
         self.assertLess(md.index("**FAIL**"), md.index("**WARN**"))
         self.assertLess(md.index("**WARN**"), md.index("**SUCCESS**"))
         self.assertLess(md.index("**SUCCESS**"), md.index("**INFO**"))
+
+    def test_add_references_lists_existing_files(self):
+        # the shared helper: a '#### References {.unnumbered}' block of
+        # comma-separated relative links, blank-separated from the content
+        run_cli(["init"], self._root)
+        rep = report_mod.Report(Path(self.host_dir()))
+        lines = ["some evidence"]
+        report_mod.add_references(lines, rep,
+                                  ("state", "manifest.json"),
+                                  ("bios", "chipsec.json"),       # absent
+                                  rep.path("state", "manifest.json"),  # dupe
+                                  None)
+        self.assertEqual(lines[-1], "")
+        self.assertIn("#### References {.unnumbered}", lines)
+        self.assertIn("", lines)
+        self.assertIn("[`manifest.json`](<state/manifest.json>)", lines)
+        # the missing file is not linked, nor the duplicate
+        self.assertEqual(" ".join(lines).count("[`manifest.json`]"), 1)
+        self.assertNotIn("chipsec", "".join(lines))
+        # the block is separated from the preceding content by a blank line
+        self.assertIn("some evidence\n\n#### References {.unnumbered}",
+                      "\n".join(lines))
+        # nothing at all -> the block is skipped entirely
+        nothing = ["only content"]
+        report_mod.add_references(nothing, rep, ("bios", "chipsec.json"))
+        self.assertEqual(nothing, ["only content"])
 
     def test_broken_section_fails_that_section_not_the_report(self):
         # a throwing section is rendered as a FAIL block; the one-shot report

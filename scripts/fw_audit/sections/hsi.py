@@ -30,7 +30,8 @@ from typing import Dict, List, Optional, Tuple
 
 from ..policy import hsi_level as policy_hsi_level
 from ..policy import load_policy
-from ..report import FAIL, SUCCESS, WARN, Report, SectionBody, register
+from ..report import (FAIL, SUCCESS, WARN, Report, SectionBody,
+                      add_references, register)
 
 #: ANSI SGR sequences fwupd sprinkles over its text output.
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
@@ -52,6 +53,8 @@ def hsi(report: Report) -> Tuple[str, SectionBody]:
                                "`collect-fwupd` step): the HSI cannot be "
                                "recomputed.")
         _text_score(report, lines, None, statuses)
+        add_references(lines, report, ("bios", "fwupd-hsi.json"),
+                       ("bios", "fwupd-hsi.txt"), report.policy)
         return FAIL if FAIL in statuses else WARN, lines
     try:
         obj = json.loads(raw)
@@ -59,6 +62,8 @@ def hsi(report: Report) -> Tuple[str, SectionBody]:
         _note(lines, statuses, "`bios/fwupd-hsi.json` is not valid JSON: %s"
                                % exc)
         _text_score(report, lines, None, statuses)
+        add_references(lines, report, ("bios", "fwupd-hsi.json"),
+                       ("bios", "fwupd-hsi.txt"), report.policy)
         return FAIL if FAIL in statuses else WARN, lines
 
     attrs = obj.get("SecurityAttributes") if isinstance(obj, dict) else None
@@ -70,6 +75,8 @@ def hsi(report: Report) -> Tuple[str, SectionBody]:
                                "attribute with a level; the HSI cannot be "
                                "recomputed.")
         _text_score(report, lines, None, statuses)
+        add_references(lines, report, ("bios", "fwupd-hsi.json"),
+                       ("bios", "fwupd-hsi.txt"), report.policy)
         return FAIL if FAIL in statuses else WARN, lines
 
     score = max(a["HsiLevel"] for a in leveled)
@@ -98,6 +105,8 @@ def hsi(report: Report) -> Tuple[str, SectionBody]:
         lines.append("All HSI attributes match their expected result.")
     lines.append("")
     _text_score(report, lines, score, statuses)
+    add_references(lines, report, ("bios", "fwupd-hsi.json"),
+                   ("bios", "fwupd-hsi.txt"), report.policy)
 
     if by_level:
         lines.append("### Failed tests by level")
@@ -111,6 +120,8 @@ def hsi(report: Report) -> Tuple[str, SectionBody]:
                 lines.append("- ✘ **%s**: `%s` (expected `%s`)"
                              % (label, result, success))
             lines.append("")     # blank line between levels (and after)
+        add_references(lines, report, ("bios", "fwupd-hsi.json"),
+                       report.policy)
 
     status = FAIL if FAIL in statuses else WARN if WARN in statuses else SUCCESS
     return status, lines

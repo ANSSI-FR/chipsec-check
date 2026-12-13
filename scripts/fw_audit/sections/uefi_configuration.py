@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from ..policy import fwsetup_policy_path, load_policy
-from ..report import FAIL, INFO, WARN, Report, SectionBody, register
+from ..report import FAIL, INFO, WARN, Report, SectionBody, add_references, register
 
 REVIEW_NAME = "fwsetup-review.json"
 
@@ -116,7 +116,8 @@ def uefi_configuration(report: Report) -> Tuple[str, SectionBody]:
                                     else "fwsetup-review-%s.json" % label)
         analyses.append(_check_source(source, fmt, spec, review,
                                       heading=source.name if multi else None))
-    blocks = [_render_analysis(a, analyses[i - 1] if i and multi else None)
+    blocks = [_render_analysis(a, analyses[i - 1] if i and multi else None,
+                               report)
               for i, a in enumerate(analyses)]
     return _combined_status([a.status for a in analyses]), _join_blocks(blocks)
 
@@ -189,16 +190,21 @@ def _check_source(source: Path, fmt: str, spec: Path, review: Path,
 
 
 def _render_analysis(a: _Analysis,
-                     prev: Optional[_Analysis]) -> List[str]:
+                     prev: Optional[_Analysis],
+                     report: Report) -> List[str]:
     """A source's body; collapses to 'same/subset of above' when its
-    violations or unknown options are covered by the previous source's."""
+    violations or unknown options are covered by the previous source's, and
+    ends with the files that block assessed."""
     if a.error_lines is not None:
-        return a.error_lines
-    assert a.summary is not None and a.spec is not None
-    return _render(a.source, a.spec, a.summary, a.violations or [],
-                   a.unknown_options or [], a.review, a.have_review,
-                   a.unknown_count, a.freshly_written, a.review_conflict,
-                   a.heading, prev=prev)
+        lines = a.error_lines
+    else:
+        assert a.summary is not None and a.spec is not None
+        lines = _render(a.source, a.spec, a.summary, a.violations or [],
+                        a.unknown_options or [], a.review, a.have_review,
+                        a.unknown_count, a.freshly_written, a.review_conflict,
+                        a.heading, prev=prev)
+    add_references(lines, report, a.source, a.spec, a.review)
+    return lines
 
 
 def _same_review(a: Path, b: Path) -> bool:

@@ -768,7 +768,11 @@ at the top of the document, most pressing first (FAIL, WARN, SUCCESS, INFO);
 each section name links to `#<section id>`, and every `## …` heading carries
 its id as a heading attribute (`## <title> — <status> {#<id>}`, e.g.
 `## Secure boot — SUCCESS {#secure-boot}`) so those links work whatever the
-title and status.
+title and status.  Every subsection ends with a `#### References {.unnumbered}`
+block listing the audit files that subsection assessed — comma-separated
+markdown links, relative to the report (`add_references` in
+`fw_audit/report.py`; files that do not exist are left out, so a WARN over
+missing inputs shows no reference).
 `init` is `first=True`: the report header with the machine identity
 (`state/manifest.json`: DMI fields, CPU family, audit created/updated
 stamps, fwaudit version).  A broken section — one that raises, or returns
