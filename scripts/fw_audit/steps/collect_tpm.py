@@ -20,6 +20,13 @@ runtime evidence and systemd's view of the TPM under ``bios/``:
 - ``bios/tpm-identity.{txt,json}`` — ``systemd-analyze identify-tpm2``
   (family, revision, manufacturer, firmware version, …).
 
+The ``.json`` captures keep stdout only (``split_stderr``): the tools print
+diagnostics on stderr — ``systemd-pcrlock``'s unmatched-record lines, for
+instance — which would corrupt a structured file; those lines land in
+``logs/steps/collect-tpm.log`` and never in the JSON.  The text transcripts
+keep both streams, as before — ``evmctl``'s replay verdict is itself
+stderr.
+
 The *source* files are required: a missing log means no IMA/systemd
 measurement went on, which is itself a hardware/system finding, so the step
 fails on it (like the old ``$sysfs`` TPM event log check).  The collection
@@ -137,9 +144,10 @@ def collect_tpm(state: State) -> int:
     # the step log but not a collection failure.
     missing = 0
 
-    def _cmd(argv, to_file) -> None:
+    def _cmd(argv, to_file, split_stderr=False) -> None:
         nonlocal missing
-        code = state.run_cmd(STEP, argv, to_file=to_file)
+        code = state.run_cmd(STEP, argv, to_file=to_file,
+                             split_stderr=split_stderr)
         if code == 127:
             missing |= code
 
@@ -148,14 +156,14 @@ def collect_tpm(state: State) -> int:
     _cmd(pcrlock + ["log", "--full"],
          to_file=bios / "systemd-pcrlock.txt")
     _cmd(pcrlock + ["log", "--full", "--json=pretty"],
-         to_file=bios / "systemd-pcrlock.json")
+         to_file=bios / "systemd-pcrlock.json", split_stderr=True)
     _cmd(pcrlock + ["cel", "--json=pretty"],
-         to_file=bios / "tpm2-unified-cel-log.json")
+         to_file=bios / "tpm2-unified-cel-log.json", split_stderr=True)
 
     # systemd-analyze identify-tpm2 is best-effort: not every systemd has
     # the subcommand (systemd ≥ 256), and the identity is supplementary.
     state.run_cmd(STEP, ["systemd-analyze", "identify-tpm2"],
                   to_file=bios / "tpm-identity.txt")
     state.run_cmd(STEP, ["systemd-analyze", "identify-tpm2", "--json=pretty"],
-                  to_file=bios / "tpm-identity.json")
+                  to_file=bios / "tpm-identity.json", split_stderr=True)
     return missing

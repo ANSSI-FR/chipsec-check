@@ -109,6 +109,7 @@ FAKE_SYSTEMD_PCRLOCK = """#!/bin/sh
 case "$1" in
   log)
     [ "$2" = "--full" ] || exit 1
+    echo "Didn't find component '950-shutdown' in event log." >&2
     if [ "$3" = "--json=pretty" ]; then
       echo "{"
       echo '  "eventlog": "replayed",'
@@ -1086,6 +1087,14 @@ class CliEndToEndTest(FwauditTestCase):
                          {"eventlog": "replayed", "pcrs": {"sha256": {"7": "0x11aa22bb"}}})
         self.assertEqual(json.loads(self.read_file("bios/tpm2-unified-cel-log.json")),
                          {"cel": [{"boot": 0, "seq": 1}]})
+        # the JSON captures are stdout-only: the tools' stderr diagnostics
+        # (systemd-pcrlock's unmatched-record lines) stay in the step log
+        # and never taint the structured files
+        log = self.read_file("logs/steps/collect-tpm.log")
+        self.assertIn("Didn't find component '950-shutdown'", log)
+        for name in ("systemd-pcrlock.json", "tpm2-unified-cel-log.json"):
+            self.assertNotIn("Didn't find component",
+                             self.read_file("bios/" + name))
         # TPM identity, text + JSON (replaces the old tpm2-info.txt/nature)
         identity = self.read_file("bios/tpm-identity.txt")
         self.assertIn("Family Indicator: 2.0", identity)
@@ -4596,6 +4605,25 @@ class StateUnitTest(unittest.TestCase):
                  if ln.strip() == "again"]
         self.assertEqual(len(lines), 1)  # nothing overwritten
         self.assertEqual(log.count("=== "), 0)  # headers are the runner's job
+
+    def test_run_cmd_split_stderr_keeps_file_clean(self):
+        # split_stderr: the file captures stdout only, stderr stays in the
+        # step log; default mode keeps the historical merged behaviour.
+        st = self._state()
+        rc = st.run_cmd("probe", ["sh", "-c", "echo data; echo warn >&2"],
+                        to_file=st.hardware_dir / "probe.json",
+                        split_stderr=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual((st.hardware_dir / "probe.json").read_text(),
+                         "data\n")
+        log = (st.log_dir / "probe.log").read_text()
+        self.assertIn("data", log)
+        self.assertIn("warn", log)                       # log keeps both
+        rc = st.run_cmd("probe", ["sh", "-c", "echo data; echo warn >&2"],
+                        to_file=st.hardware_dir / "probe-merged.txt")
+        self.assertEqual(rc, 0)
+        self.assertEqual((st.hardware_dir / "probe-merged.txt").read_text(),
+                         "data\nwarn\n")                 # merged as before
 
     def test_run_cmd_missing_command(self):
         st = self._state()

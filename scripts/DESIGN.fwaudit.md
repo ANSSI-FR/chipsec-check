@@ -499,6 +499,14 @@ bios/tpm-identity.txt        systemd-analyze identify-tpm2
 bios/tpm-identity.json       systemd-analyze identify-tpm2 --json=pretty
 ```
 
+The `.json` captures keep stdout only: the tools print diagnostics on
+stderr — `systemd-pcrlock`'s unmatched-record lines, for instance — which
+would corrupt a structured file.  collect-tpm runs the JSON-producing
+commands with `State.run_cmd`'s `split_stderr`, so those lines land in
+`logs/steps/collect-tpm.log` and never taint the JSON; the `.txt`
+transcripts keep both streams, as before (evmctl's replay verdict is
+itself stderr).
+
 The three *source* copies are required: a missing IMA or systemd log means
 no such measurement took place, which is itself a system finding, so the
 step fails on it (as the old TPM event log check did; `$FWAUDIT_IMA_EVENTLOG`,

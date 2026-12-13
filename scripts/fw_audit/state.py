@@ -296,11 +296,17 @@ class State:
             fh.write(text)
 
     def run_cmd(self, step: str, argv,
-                to_file: Optional[Path] = None) -> int:
+                to_file: Optional[Path] = None,
+                split_stderr: bool = False) -> int:
         """Run ``argv`` appending stdout+stderr to ``logs/steps/<step>.log``.
 
-        ``to_file`` additionally stores the captured output (used for data
-        files such as ``hardware/dmidecode.txt``).  Returns the exit code.
+        ``to_file`` additionally stores the captured *stdout* (used for data
+        files such as ``hardware/dmidecode.txt``).  Tools that print
+        diagnostics on stderr — measurement replayers, JSON emitters —
+        would taint a structured data file with their notices, so with
+        ``split_stderr=True`` the streams are captured separately: the file
+        gets stdout only and stderr still lands in the step log.  Either
+        way the log records both streams.  Returns the exit code.
         """
         self.log_dir.mkdir(parents=True, exist_ok=True)
         with (self.log_dir / (step + ".log")).open("a", encoding="utf-8",
@@ -308,12 +314,15 @@ class State:
             fh.write("$ " + " ".join(str(a) for a in argv) + "\n")
             try:
                 proc = subprocess.run(argv, stdout=subprocess.PIPE,
-                                      stderr=subprocess.STDOUT, text=True,
-                                      errors="replace")
+                                      stderr=(subprocess.PIPE if split_stderr
+                                              else subprocess.STDOUT),
+                                      text=True, errors="replace")
             except FileNotFoundError as exc:
                 fh.write("command not found: %s\n" % exc)
                 return 127
             fh.write(proc.stdout)
+            if split_stderr:
+                fh.write(proc.stderr or "")
             fh.write("\n")
             if to_file is not None:
                 to_file.parent.mkdir(parents=True, exist_ok=True)
