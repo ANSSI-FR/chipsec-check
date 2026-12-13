@@ -352,16 +352,16 @@ scanner never analyzed, and a scan with no scanner results
 (`ERROR check image path`, `No modules were found for scanning`, …) each
 WARN.  **Known vulnerabilities (FwHunt)** shows the `fwhunt_scan_analyzer.py`
 verdicts from the per-image reports in `bios/fwhunt/*.txt` (the
-`analyze-firmware` step) or the historical combined `bios/fwhunt.txt`, one
+`analyze-firmware` step), one
 `Scanner result …` line per rule: any line carrying the `triggered` verdict
 fails the section, and the offending lines are reproduced verbatim.
 
 The **Chipsec** section summarizes CHIPSEC's platform hardening results:
-the per-module `bios/chipsec.json` (from the `collect-chipsec` step) or the
-historical `bios/chipsec_v*.md` summary yields the result-bucket counts.
+the per-module `bios/chipsec.json` (from the `collect-chipsec` step) yields
+the result-bucket counts.
 It FAILs when any module FAILed, WARNs when a module warned or failed to
 run (the `Error` bucket makes the results incomplete) or when the
-transcript (`bios/chipsec.txt`, or the historical `chipsec.log`) records
+transcript (`bios/chipsec.txt`) records
 an unsupported platform (`Unknown Platform` / `Platform is not supported`
 — module results there are not trustworthy), and succeeds otherwise.
 

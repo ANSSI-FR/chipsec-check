@@ -3658,30 +3658,20 @@ class ReportTest(FwauditTestCase):
         self.assertIn("produced no scanner result", md)
         self.assertIn("ERROR check image path", md)
 
-    def test_firmware_image_historical_combined(self):
-        # the historical bios/fwhunt.txt concatenation (*** … *** section
-        # headers) is parsed like the per-image reports
+    def test_firmware_image_legacy_combined_ignored(self):
+        # bios/fwhunt.txt was a legacy concatenated layout; a modern audit
+        # reads per-image reports only, so the combined file is ignored and
+        # the dump simply shows as never scanned.
         run_cli(["init"], self._root)
-        self.write_dump("spibios_16MB_vX.bin")
-        self.write_dump("spibios_64MB_vX.bin")
-        self.write_fwhunt_txt(
-            "*** fwhunt_scan_analyzer.py scan-firmware -d "
-            "/usr/local/lib/fwhunt/rules /srv/.../bios/spibios_16MB_vX.bin ***\n"
-            "Scanner result BRLY-2021-007 (variant: default) FwHunt rule has "
-            "been triggered and threat detected! (0138)\n"
-            "*** fwhunt_scan_analyzer.py scan-firmware -d "
-            "/usr/local/lib/fwhunt/rules /srv/.../bios/spibios_64MB_vX.bin ***\n"
-            "Scanner result CVE-2023-45230 (variant: variant1) No threat "
-            "detected\n")
+        self.write_dump()
+        self.write_fwhunt_txt(self.FWHUNT_TRIGGERED)
         rc, out, err = self.run_report(self.fwsetup_policy())
         self.assertEqual(rc, 0, err)
         md = self._md()
-        self.assertIn("## Firmware image — FAIL", md)
-        self.assertIn("- `spibios_16MB_vX.bin`: **4096** bytes", md)
-        self.assertIn("- `spibios_64MB_vX.bin`: **4096** bytes", md)
-        self.assertIn("spibios_16MB_vX.bin", md)
-        self.assertIn("spibios_64MB_vX.bin", md)
-        self.assertIn("**2** firmware images", md)
+        self.assertIn("## Firmware image — WARN", md)
+        self.assertIn("never scanned", md)
+        self.assertNotIn("triggered", md)          # combined file not parsed
+        self.assertNotIn("fwhunt.txt", md)         # combined file not read
 
     def test_firmware_image_empty_dump_warns(self):
         # a 0-byte dump means dump-firmware failed for that image
@@ -3742,8 +3732,8 @@ class ReportTest(FwauditTestCase):
                 "#### common.smm\n"))
         return path
 
-    def write_chipsec_transcript(self, content=None, name="chipsec.txt"):
-        path = os.path.join(self.host_dir(), "bios", name)
+    def write_chipsec_transcript(self, content=None):
+        path = os.path.join(self.host_dir(), "bios", "chipsec.txt")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as fh:
             fh.write(content if content is not None else (
@@ -3808,28 +3798,23 @@ class ReportTest(FwauditTestCase):
         self.assertIn("unsupported platform", md)
         self.assertIn("VID = 0x1022", md)
 
-    def test_chipsec_markdown_summary_source(self):
-        # the historical chipsec_v*.md summary drives counts and status
+    def test_chipsec_legacy_artifacts_ignored(self):
+        # chipsec_v*.md summaries and a chipsec.log transcript are legacy
+        # formats a modern audit cannot produce; the section only reads
+        # bios/chipsec.json and bios/chipsec.txt, so both are ignored.
         run_cli(["init"], self._root)
         self.write_chipsec_md()
+        log = os.path.join(self.host_dir(), "bios", "chipsec.log")
+        with open(log, "w") as fh:
+            fh.write("ERROR: Unknown Platform: VID = 0x1022\n")
         rc, out, err = self.run_report(self.fwsetup_policy())
         self.assertEqual(rc, 0, err)
         md = self._md()
         self.assertIn("## Chipsec — WARN", md)
-        self.assertIn("| Warning | 1 |", md)
-        self.assertIn("- `common.remap`", md)
-
-    def test_chipsec_transcript_historical_log(self):
-        # a chipsec.log transcript counts as the unsupported-platform source
-        run_cli(["init"], self._root)
-        self.write_chipsec_json()
-        self.write_chipsec_transcript(
-            "ERROR: Unknown Platform: VID = 0x1022\n", name="chipsec.log")
-        rc, out, err = self.run_report(self.fwsetup_policy())
-        self.assertEqual(rc, 0, err)
-        md = self._md()
-        self.assertIn("## Chipsec — WARN", md)
-        self.assertIn("VID = 0x1022", md)
+        self.assertIn("cannot be summarized", md)      # JSON is the only source
+        self.assertNotIn("unsupported platform", md)   # chipsec.log ignored
+        self.assertNotIn("chipsec_vX_Ver._01.00.00.md", md)   # not referenced
+        self.assertNotIn("chipsec.log", md)
 
     def test_chipsec_missing_warns(self):
         run_cli(["init"], self._root)

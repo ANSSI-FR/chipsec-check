@@ -548,10 +548,9 @@ structured per-module results into `bios/chipsec.json` (`-j`); the
 CHIPSEC version snapshot goes to `logs/versions/chipsec_main.txt`
 (`-h`, since chipsec has no `--version`).
 
-The historical `chipsec_v…` markdown report gives way to the `.json`
-results + `.txt` transcript (the transcript name follows the other
-collected files), and parsing/reporting is the analysis milestone's job
-(see §7).
+The artifact set is the `.json` results + `.txt` transcript bundle (the
+transcript name follows the other collected files), and
+parsing/reporting is the analysis milestone's job (see §7).
 
 **chipsec's exit code is result data, not a step failure.**  The code is
 a bitfield (bit 3 FAIL, bit 4 ERROR, bit 5 EXCEPTION…), and chipsec
@@ -602,9 +601,8 @@ so the dump plan is pinned by unit tests.
 separate commit so a dump can be taken without re-running the scans): it
 runs `fwhunt_scan_analyzer.py scan-firmware -d <rules> <image>` over every
 non-empty `bios/spibios_*.bin`, writing one report per image under
-`bios/fwhunt/` (historically every scan was concatenated into a single
-`bios/fwhunt.txt`; per-image reports keep independent dumps separable —
-`cat bios/fwhunt/*.txt` recovers the combined view).  Empty
+`bios/fwhunt/` — per-image reports keep independent dumps separable, and
+`cat bios/fwhunt/*.txt` recovers a combined view.  Empty
 dumps (a failed `mem read`) are skipped with a note.
 
 The rules directory defaults to `/usr/local/lib/fwhunt/rules` (where the
@@ -706,7 +704,7 @@ scripts/
       hsi.py  recompute the fwupd HSI from fwupd-hsi.json vs hsi_level, sanity-check the text score
       tpm.py  TPM 2.0 identity (bios/tpm-identity.json: discrete 2.0) + PCR logs (recompute_ima.txt, systemd-pcrlock.json)
       firmware_image.py  dumps (bios/spibios_*.bin, sizes + dumped-correctly check) + FwHunt scan results: fail on "triggered" lines
-      chipsec.py  CHIPSEC hardening results (bios/chipsec.json or chipsec_v*.md): counts + fail/warn/unsupported
+      chipsec.py  CHIPSEC hardening results (bios/chipsec.json): counts + fail/warn/unsupported
   tests/
     test_fwaudit.py       CLI + state machine (fake dmidecode on PATH)
     test_fwaudit_dmi.py   slug / DmiInfo / read_dmi
@@ -895,20 +893,18 @@ dump was taken correctly: a 0-byte dump (failed `dump-firmware` run —
 `analyze-firmware` skips empty dumps), a dump with no `scan-firmware`
 report, and a scan whose report carries no scanner results each WARN.
 **Known vulnerabilities (FwHunt)** shows the FwHunt verdicts: the per-image
-reports of `bios/fwhunt/*.txt` (the `analyze-firmware` step; historical
-scans came concatenated as `bios/fwhunt.txt` with `*** … ***` section
-headers) are split into one block per image, each listing one
+reports of `bios/fwhunt/*.txt` (the `analyze-firmware` step) are split
+into one block per image, each listing one
 `Scanner result …` line per rule.  Every line is checked for the
 `triggered` marker — the “threat detected!” verdict — and the offending
 lines are shown verbatim; any one of them FAILs the section.
 
 **`chipsec`** summarizes the CHIPSEC hardening assessment: the per-module
-results of `bios/chipsec.json` (the `collect-chipsec` step), or the
-historical per-version markdown `bios/chipsec_v*.md` (`# <bucket>:<count>`
-lines with `#### <module>` entries), yield the result-bucket counts shown
-as a table, and the Failed *and* warned/failed-to-run modules are listed.
-The transcript (`bios/chipsec.txt`, historically `chipsec.log`) is also
-checked for `Unknown Platform` / `Platform is not supported` — module
+results of `bios/chipsec.json` (the `collect-chipsec` step) yield the
+result-bucket counts shown as a table, and the Failed *and*
+warned/failed-to-run modules are listed.  The transcript
+(`bios/chipsec.txt`) is also checked for `Unknown Platform` /
+`Platform is not supported` — module
 results on an unsupported platform are unreliable.  Status: FAIL when any
 module FAILed; WARN when a module warned, failed to run (the `Error`
 bucket — results incomplete), or the platform is unsupported; SUCCESS
@@ -1077,10 +1073,9 @@ and `chipsec` sections above.
     `ls -lsth` (the produced dumps are listed with sizes in the step log
     instead).
 18. **analyze-firmware**: the FwHunt scan phase, split into its own step
-    (and commit).  Reports per image under `bios/fwhunt/` instead of the
-    historical single `bios/fwhunt.txt`; empty dumps (failed `mem read`s)
-    are skipped.  `scan-firmware` exit codes are result data
-    (1 = "no modules found"), as with chipsec_main.  Rules dir
+    (and commit).  Reports per image under `bios/fwhunt/`; empty dumps
+    (failed `mem read`s) are skipped.  `scan-firmware` exit codes are
+    result data (1 = "no modules found"), as with chipsec_main.  Rules dir
     `/usr/local/lib/fwhunt/rules` is env-overridable and verified to exist.
     The exact rules directory is
     **snapshotted before scanning** — `fw_audit/versions.snapshot_dir`

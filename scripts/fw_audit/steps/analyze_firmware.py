@@ -2,12 +2,11 @@
 
 Runs ``fwhunt_scan_analyzer.py scan-firmware -d <rules>`` over every
 non-empty ``bios/spibios_*.bin`` produced by ``dump-firmware``, writing one
-report per image into ``bios/fwhunt/<image>.txt``.  (Historically every
-scan was concatenated into a single ``bios/fwhunt.txt``; per-image reports
-keep the outputs of independent dumps separable, and
-``cat bios/fwhunt/*.txt`` still recovers the combined view.)
-Empty dumps are skipped: a failed ``mem read`` in dump-firmware leaves a
-0-byte file that would waste a scan and pollute the analysis.
+report per image into ``bios/fwhunt/<image>.txt`` — per-image reports keep
+the outputs of independent dumps separable, and ``cat bios/fwhunt/*.txt``
+recovers a combined view.  Empty dumps are skipped: a failed ``mem read``
+in dump-firmware leaves a 0-byte file that would waste a scan and pollute
+the analysis.
 
 **Exit codes are result data, not a step failure** (as with chipsec_main):
 ``scan-firmware`` returns 0 when it scanned (threat or not) and 1 when it

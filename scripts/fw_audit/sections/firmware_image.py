@@ -14,9 +14,7 @@ Two subsections under one section heading:
   every non-empty dump, writing one report per image into
   ``bios/fwhunt/<image>.txt`` (a ``# fwhunt_scan_analyzer.py …`` header
   followed by one ``Scanner result …`` line per rule — reviewed, not a step
-  failure).  A historical combined ``bios/fwhunt.txt`` (``*** fwhunt_scan_analyzer.py … ***``
-  section headers, one block per image) is understood as well; both layouts
-  are parsed.
+  failure).
 
 Status: SUCCESS when every dump is non-empty and was scanned and no FwHunt
 rule triggered; WARN when a dump could not be dumped or scanned; FAIL when
@@ -171,34 +169,28 @@ def _dumps(report: Report) -> List[Tuple[str, int]]:
 
 
 def _report_text(report: Report) -> Tuple[Optional[str], str]:
-    """The concatenated FwHunt reports, preferring the per-image directory."""
-    if _report_paths(report):
-        chunks = []
-        for path in _report_paths(report):
-            try:
-                chunks.append(path.read_text(encoding="utf-8",
-                                             errors="replace"))
-            except OSError:
-                continue
-        if chunks:
-            return "\n".join(chunks), "`bios/fwhunt/*.txt`"
-    raw = report.read("bios", "fwhunt.txt")
-    if raw is not None:
-        return raw, "`bios/fwhunt.txt`"
-    return None, "`bios/fwhunt.txt`"
+    """The per-image FwHunt reports, joined for parsing."""
+    paths = _report_paths(report)
+    if not paths:
+        return None, "`bios/fwhunt/*.txt`"
+    chunks = []
+    for path in paths:
+        try:
+            chunks.append(path.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+    if not chunks:
+        return None, "`bios/fwhunt/*.txt`"
+    return "\n".join(chunks), "`bios/fwhunt/*.txt`"
 
 
 def _report_paths(report: Report) -> List[Path]:
-    """The FwHunt report file(s) the section actually reads (per-image
-    directory, else the historical combined ``bios/fwhunt.txt``)."""
+    """The per-image FwHunt reports (``bios/fwhunt/*.txt``)."""
     fwhunt_dir = report.path("bios", "fwhunt")
-    if fwhunt_dir.is_dir():
-        paths = sorted(p for p in fwhunt_dir.iterdir()
-                       if p.is_file() and p.suffix == ".txt")
-        if paths:
-            return paths
-    path = report.path("bios", "fwhunt.txt")
-    return [path] if path.is_file() else []
+    if not fwhunt_dir.is_dir():
+        return []
+    return sorted(p for p in fwhunt_dir.iterdir()
+                  if p.is_file() and p.suffix == ".txt")
 
 
 def _split_scans(raw: str) -> List[_Scan]:
@@ -230,7 +222,7 @@ def _split_scans(raw: str) -> List[_Scan]:
 
 def _image_name(header: str) -> str:
     """The image path of a header line, as its bare file name."""
-    tokens = header.strip().rstrip("*").strip().split()
+    tokens = header.strip().split()
     return Path(tokens[-1]).name if tokens else "?"
 
 
