@@ -1,8 +1,10 @@
 # fwaudit report → HTML (pandoc -d fwaudit-report.yaml <report>.md -o <report>.html)
-# html.yaml
 standalone: true
+from: markdown
+table-of-contents: true
+toc-depth: 2
 number-sections: true
-# number-offset: [2]
+shift-heading-level-by: -1
 variables:
   header-includes: |
     <style>

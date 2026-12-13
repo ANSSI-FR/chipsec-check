@@ -245,6 +245,7 @@ def _mitigations(report: Report, lines: List[str],
     if missing:
         lines.append("**%d vulnerability%s not mitigated:**"
                      % (len(missing), "" if len(missing) == 1 else "ies"))
+        lines.append("")
         for name, status in missing:
             lines.append("- **%s**: `%s`" % (name, status))
         statuses.append(FAIL)

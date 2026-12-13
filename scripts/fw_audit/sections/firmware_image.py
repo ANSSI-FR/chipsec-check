@@ -104,6 +104,7 @@ def firmware_image(report: Report) -> Tuple[str, SectionBody]:
                      "result%s** — it could not be dumped or scanned:"
                      % (len(empty), "" if len(empty) == 1 else "s",
                         "" if len(empty) == 1 else "s"))
+        lines.append("")
         for scan in empty:
             lines.append("- `%s`" % scan.name)
             for note in scan.notes:

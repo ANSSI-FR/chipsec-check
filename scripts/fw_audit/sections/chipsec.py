@@ -136,6 +136,7 @@ def chipsec(report: Report) -> Tuple[str, SectionBody]:
     if failed:
         lines.append("**%d module%s FAILed:**"
                      % (len(failed), "" if len(failed) == 1 else "s"))
+        lines.append("")
         for module in failed:
             lines.append("- `%s`" % module)
         lines.append("")
@@ -145,6 +146,7 @@ def chipsec(report: Report) -> Tuple[str, SectionBody]:
     if warned:
         lines.append("**%d module%s warned or failed to run:**"
                      % (len(warned), "" if len(warned) == 1 else "s"))
+        lines.append("")
         for module in warned:
             lines.append("- `%s`" % module)
         lines.append("")

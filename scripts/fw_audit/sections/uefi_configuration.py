@@ -358,7 +358,7 @@ def _render(source, spec, summary, violations, unknown_options,
             lines.append("| %s | %d |" % (key, summary[key]))
 
     if violations:
-        lines += ["", "### Policy violations", ""]
+        lines += ["", "#### Policy violations", ""]
         rel = _relation(violations, prev.violations if prev else None,
                         _violation_key)
         if rel:
@@ -372,7 +372,7 @@ def _render(source, spec, summary, violations, unknown_options,
                 lines.append(line)
 
     if unknown_options:
-        lines += ["", "### Unknown options", ""]
+        lines += ["", "#### Unknown options", ""]
         rel = _relation(unknown_options,
                         prev.unknown_options if prev else None, _unknown_key)
         if rel:
@@ -388,7 +388,7 @@ def _render(source, spec, summary, violations, unknown_options,
                     lines.append("- **%s**: `%s`" % (path, value))
 
     if unknown_count:
-        lines += ["", "### Review the unknown options", ""]
+        lines += ["", "#### Review the unknown options", ""]
         if review_conflict:
             lines.append(
                 "The review file `%s` already exists and does not match "
