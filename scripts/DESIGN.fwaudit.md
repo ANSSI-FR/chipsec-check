@@ -701,6 +701,7 @@ scripts/
       secure_boot.py  enrolled keys + Secure Boot state + dbx capacity vs the policy
       cpu.py  virtualization + IOMMU (HSI check, lspci groups) + CPU mitigations
       hsi.py  recompute the fwupd HSI from fwupd-hsi.json vs hsi_level, sanity-check the text score
+      tpm.py  TPM 2.0 identity (bios/tpm-identity.json: discrete 2.0) + PCR logs (recompute_ima.txt, systemd-pcrlock.json)
       firmware_image.py  dumps (bios/spibios_*.bin, sizes + dumped-correctly check) + FwHunt scan results: fail on "triggered" lines
       chipsec.py  CHIPSEC hardening results (bios/chipsec.json or chipsec_v*.md): counts + fail/warn/unsupported
   tests/
@@ -866,6 +867,25 @@ security`, using each attribute's `Name` — linked to its `Uri`
 documentation when the JSON carries one, with a blank line between the
 level blocks.
 
+**`tpm`** has two subsections.  **TPM properties** reads
+`bios/tpm-identity.json` (`systemd-analyze identify-tpm2`): the family
+indicator must read ``2.0`` and the ``manufacturer`` (the TCG CAP_VID, via
+the TCG TPM Vendor ID Registry) must map to a *discrete* TPM chip — the
+discrete vendors (Infineon, Nuvoton, ST, Winbond, TI, Atmel) versus the
+firmware TPMs (Intel PTT in CSME, Microsoft Pluton, AMD fTPM in the PSP);
+a firmware nature FAILs the section, an unknown CAP_VID WARNs.  **PCR
+logs** checks the measurement chain against the live TPM:
+`bios/recompute_ima.txt` is ``evmctl ima_measurement`` replaying the IMA
+event log — a ``Matched per TPM bank calculated digest(s).`` (or the
+SHA1-padded twin) line attests PCR 10, ``Failed to match …`` FAILs it;
+`bios/systemd-pcrlock.json` (``systemd-pcrlock log --full
+--json=pretty``) must have ``hashMatchesEventLog`` true for every PCR
+except 10 — the runtime IMA register that replay does not predict.  Status:
+SUCCESS when a discrete TPM 2.0 is present and every PCR log replays
+cleanly; WARN when an input is missing/unreadable or the TPM nature cannot
+be established; FAIL when the TPM is not a discrete 2.0 or any PCR
+mismatch appears.
+
 **`firmware-image`** has two subsections.  **Firmware dumps** lists the
 `dump-firmware` output (`bios/spibios_*.bin`, size each) and checks every
 dump was taken correctly: a 0-byte dump (failed `dump-firmware` run —
@@ -891,7 +911,7 @@ module FAILed; WARN when a module warned, failed to run (the `Error`
 bucket — results incomplete), or the platform is unsupported; SUCCESS
 otherwise.
 
-The check-bearing sections above (`secure-boot`, `cpu`, `hsi`,
+The check-bearing sections above (`secure-boot`, `cpu`, `hsi`, `tpm`,
 `firmware-image`, `chipsec`) report
 **SUCCESS** on a clean machine (not INFO, which is reserved for the
 informational `init` header) — they can both FAIL legitimately.
@@ -932,9 +952,10 @@ Analysis of the fwaudit audit in `<dir>`, generated <ts> by fwaudit <v>.
 ```
 
 Sections to come (each a module in `fw_audit/sections/`): none currently
-drafted; the HSI report card, the IOMMU/dbx checks, the FwHunt firmware
-scans and the CHIPSEC results are now covered by the `hsi`, `cpu`,
-`secure-boot`, `firmware-image` and `chipsec` sections above.
+drafted; the TPM identity and PCR logs, the HSI report card, the
+IOMMU/dbx checks, the FwHunt firmware scans and the CHIPSEC results are
+now covered by the `hsi`, `cpu`, `secure-boot`, `tpm`, `firmware-image`
+and `chipsec` sections above.
 
 ## 8. Open decisions / notes
 

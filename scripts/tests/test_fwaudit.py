@@ -2789,9 +2789,9 @@ class ReportTest(FwauditTestCase):
         self.assertEqual(sorted(data["review"]), ["BuildId", "PhyAddr"])
         md = self._md()
         self.assertIn("## UEFI configuration — WARN", md)
-        self.assertIn("**WARN** (6): [UEFI configuration]"
+        self.assertIn("**WARN** (7): [UEFI configuration]"
                       "(#uefi-configuration), [Secure Boot](#secure-boot), "
-                      "[CPU](#cpu), [HSI](#hsi), [Firmware image]"
+                      "[CPU](#cpu), [HSI](#hsi), [TPM](#tpm), [Firmware image]"
                       "(#firmware-image), [Chipsec](#chipsec)", md)
         self.assertIn("### Unknown options", md)
         self.assertIn("- **BuildId**: `Off` (values not covered: `On`, `Off`)", md)
@@ -3299,6 +3299,258 @@ class ReportTest(FwauditTestCase):
         self.assertIn(str((Path(policy).resolve().parent / "fwsetup")),
                       self.read_fwsetup_args(args))
 
+    # -- tpm section ----------------------------------------------------------
+
+    TPM_IDENTITY_DISCRETE = (
+        '{"family_indicator": "2.0", "level": 0, "revision": "1.59", '
+        '"manufacturer": "NTC", "vendor_string": "NPCT75x_\\"!#>rls", '
+        '"firmware_version": "7.2.262145"}')
+
+    TPM_IDENTITY_FIRMWARE = (
+        '{"family_indicator": "2.0", "manufacturer": "INTC", '
+        '"vendor_string": "Intel(R) PTT", "firmware_version": "300.4.0.1"}')
+
+    TPM_IDENTITY_UNKNOWN = (
+        '{"family_indicator": "2.0", "manufacturer": "XXXX", '
+        '"vendor_string": "Mystery"}')
+
+    TPM_IDENTITY_1_2 = (
+        '{"family_indicator": "1.2", "manufacturer": "NTC", '
+        '"vendor_string": "NPCT"}')
+
+    TPM_RECOMPUTE_OK = "Matched per TPM bank calculated digest(s).\n"
+    TPM_RECOMPUTE_SHA1 = "Matched SHA1 padded TPM digest(s).\n"
+    TPM_RECOMPUTE_FAIL = ("Failed to match per TPM bank or SHA1 padded TPM "
+                          "digest(s).\n")
+
+    def write_tpm_identity(self, text=None):
+        """bios/tpm-identity.json, a passing discrete NTC 2.0 by default."""
+        path = os.path.join(self.host_dir(), "bios", "tpm-identity.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text if text is not None else self.TPM_IDENTITY_DISCRETE)
+        return path
+
+    def write_tpm_pcrlogs(self, recompute=None, pcrs=None):
+        """bios/recompute_ima.txt + a systemd-pcrlock.json ``pcrs`` array.
+
+        ``pcrs`` is a list of PCI dicts; the default is every PCR 0-23
+        matching (true ``hashMatchesEventLog``), PCR 10 excluded."""
+        bios = os.path.join(self.host_dir(), "bios")
+        os.makedirs(bios, exist_ok=True)
+        with open(os.path.join(bios, "recompute_ima.txt"), "w") as fh:
+            fh.write(recompute if recompute is not None
+                     else self.TPM_RECOMPUTE_OK)
+        if pcrs is None:
+            pcrs = [{"pcr": pcr, "pcrname": "ima" if pcr == 10
+                     else "pcr%d" % pcr, "hashMatchesEventLog": True}
+                    for pcr in range(24)]
+        with open(os.path.join(bios, "systemd-pcrlock.json"), "w") as fh:
+            json.dump({"pcrs": pcrs}, fh)
+
+    def test_tpm_all_pass_is_success(self):
+        run_cli(["init"], self._root)
+        self.write_tpm_identity()
+        self.write_tpm_pcrlogs()
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## TPM — SUCCESS", md)
+        self.assertIn("**SUCCESS** (1): [TPM](#tpm)", md)
+        # the identity properties and the discrete-nature verdict
+        self.assertIn("- TPM version (family indicator): **2.0**", md)
+        self.assertIn("- Manufacturer (`NTC`): **Nuvoton**", md)
+        self.assertIn("- Nature: **discrete TPM**", md)
+        self.assertIn("The TPM is a **discrete TPM 2.0** (Nuvoton).", md)
+        # both PCR-log blocks pass
+        self.assertIn("replays into **PCR 10** matching the live TPM", md)
+        self.assertIn("`hashMatchesEventLog` true for all **23** checked "
+                      "PCRs", md)
+        # references: the assessed files and the collecting step's log
+        self.assertIn("[`tpm-identity.json`](<bios/tpm-identity.json>)", md)
+        self.assertIn("[`recompute_ima.txt`](<bios/recompute_ima.txt>)", md)
+        self.assertIn("[`systemd-pcrlock.json`](<bios/systemd-pcrlock.json>)",
+                      md)
+        # the collecting step's log is linked when it exists (as in a real
+        # audit); in this fixture no collect-tpm ran, so only the data files
+        self.assertNotIn("collect-tpm.log]", md)
+
+    def test_tpm_firmware_tpm_fails(self):
+        # Intel PTT: a firmware TPM — not a discrete chip, so the check fails
+        run_cli(["init"], self._root)
+        self.write_tpm_identity(self.TPM_IDENTITY_FIRMWARE)
+        self.write_tpm_pcrlogs()
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## TPM — FAIL", md)
+        self.assertIn("- Nature: **firmware TPM**", md)
+        self.assertIn("The TPM is a **firmware TPM** (Intel)", md)
+        self.assertIn("not a standalone discrete TPM chip", md)
+        self.assertNotIn("discrete TPM 2.0", md)
+
+    def test_tpm_not_version_2_fails(self):
+        run_cli(["init"], self._root)
+        self.write_tpm_identity(self.TPM_IDENTITY_1_2)
+        self.write_tpm_pcrlogs()
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## TPM — FAIL", md)
+        self.assertIn("The TPM family indicator is **1.2** — not a TPM 2.0.",
+                      md)
+
+    def test_tpm_unknown_vendor_warns(self):
+        # A CAP_VID outside the registry: nature cannot be established.
+        run_cli(["init"], self._root)
+        self.write_tpm_identity(self.TPM_IDENTITY_UNKNOWN)
+        self.write_tpm_pcrlogs()
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## TPM — WARN", md)
+        self.assertIn("- Nature: **unknown**", md)
+        self.assertIn("`XXXX` is not a known TCG CAP_VID", md)
+
+    def test_tpm_missing_identity_warns(self):
+        run_cli(["init"], self._root)
+        self.write_tpm_pcrlogs()
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## TPM — WARN", md)
+        self.assertIn("No `bios/tpm-identity.json`", md)
+        self.assertIn("cannot be assessed", md)
+        # nothing linked for the missing identity, only the step log
+        self.assertNotIn("tpm-identity.json]", md)
+
+    def test_tpm_ima_recompute_failed_fails(self):
+        run_cli(["init"], self._root)
+        self.write_tpm_identity()
+        self.write_tpm_pcrlogs(recompute=self.TPM_RECOMPUTE_FAIL)
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## TPM — FAIL", md)
+        self.assertIn("**the replay failed to match the live TPM**", md)
+
+    def test_tpm_ima_recompute_sha1_variant_matches(self):
+        # evmctl also ends with the SHA1-padded success line.
+        run_cli(["init"], self._root)
+        self.write_tpm_identity()
+        self.write_tpm_pcrlogs(recompute=self.TPM_RECOMPUTE_SHA1)
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("## TPM — SUCCESS", self._md())
+        self.assertIn("`Matched SHA1 padded TPM digest(s).`", self._md())
+
+    def test_tpm_ima_recompute_no_verdict_warns(self):
+        # Neither a matched nor a failed summary: unverifiable.
+        run_cli(["init"], self._root)
+        self.write_tpm_identity()
+        self.write_tpm_pcrlogs(
+            recompute="ima_measurement: replaying IMA log from: x\n"
+                      "violations: 0\n")
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## TPM — WARN", md)
+        self.assertIn("carries no replay verdict", md)
+        self.assertIn("cannot be verified", md)
+
+    def test_tpm_missing_recompute_warns(self):
+        run_cli(["init"], self._root)
+        self.write_tpm_identity()
+        self.write_tpm_pcrlogs()
+        os.remove(os.path.join(self.host_dir(), "bios", "recompute_ima.txt"))
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("## TPM — WARN", self._md())
+        self.assertIn("no `bios/recompute_ima.txt`", self._md())
+
+    def test_tpm_pcrlock_mismatch_fails(self):
+        # PCR 7 and 22 mismatch the event-log replay; PCR 10 (the IMA
+        # register, runtime-extended) always mismatches and is not counted.
+        run_cli(["init"], self._root)
+        self.write_tpm_identity()
+        pcrs = [{"pcr": pcr,
+                 "pcrname": "ima" if pcr == 10 else "pcr%d" % pcr,
+                 "hashMatchesEventLog": pcr not in (7, 10, 22)}
+                for pcr in range(24)]
+        self.write_tpm_pcrlogs(pcrs=pcrs)
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## TPM — FAIL", md)
+        self.assertIn("**2 PCRs do not match** the event-log replay:", md)
+        self.assertIn("- `PCR 7` (`pcr7`): `hashMatchesEventLog` **false**",
+                      md)
+        self.assertIn("- `PCR 22` (`pcr22`): `hashMatchesEventLog` "
+                      "**false**", md)
+        # PCR 10's own mismatch is ignored, not reported
+        self.assertNotIn("`PCR 10`", md)
+        self.assertNotIn("hashMatchesEventLog` **false**\n- `PCR 10`", md)
+        self.assertIn("replays into **PCR 10** matching the live TPM", md)
+
+    def test_tpm_pcrlock_single_mismatch_grammar(self):
+        run_cli(["init"], self._root)
+        self.write_tpm_identity()
+        pcrs = [{"pcr": 4, "pcrname": "pcr4",
+                 "hashMatchesEventLog": False}]
+        self.write_tpm_pcrlogs(pcrs=pcrs)
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("**1 PCR does not match** the event-log replay:",
+                      self._md())
+
+    def test_tpm_pcrlock_missing_warns(self):
+        run_cli(["init"], self._root)
+        self.write_tpm_identity()
+        bios = os.path.join(self.host_dir(), "bios")
+        os.makedirs(bios, exist_ok=True)
+        with open(os.path.join(bios, "recompute_ima.txt"), "w") as fh:
+            fh.write(self.TPM_RECOMPUTE_OK)
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## TPM — WARN", md)
+        self.assertIn("no `bios/systemd-pcrlock.json`", md)
+        self.assertNotIn("collect-tpm.log`](<logs/steps", md)
+
+    def test_tpm_pcrlock_garbled_prefix_still_parses(self):
+        # Older captures merged the tool's stderr in front of the JSON; the
+        # section locates the first '{' instead of assuming line 1.
+        run_cli(["init"], self._root)
+        self.write_tpm_identity()
+        self.write_tpm_pcrlogs()
+        path = os.path.join(self.host_dir(), "bios", "systemd-pcrlock.json")
+        with open(path, "w") as fh:
+            fh.write("Didn't find component '950-shutdown' in event log.\n"
+                     "Skipped 2 components (950-shutdown, 990-final).\n")
+            fh.write('{"pcrs": [{"pcr": 4, "pcrname": null, '
+                     '"hashMatchesEventLog": false},\n'
+                     '{"pcr": 8, "pcrname": null, '
+                     '"hashMatchesEventLog": true}]}\n')
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## TPM — FAIL", md)
+        self.assertIn("**1 PCR does not match** the event-log replay:", md)
+        self.assertIn("- `PCR 4`: `hashMatchesEventLog` **false**", md)
+        # PCR 8 passes: it is not listed
+        self.assertNotIn("`PCR 8`", md)
+
+    def test_tpm_pcrlock_json_invalid_warns(self):
+        run_cli(["init"], self._root)
+        self.write_tpm_identity()
+        self.write_tpm_pcrlogs()
+        with open(os.path.join(self.host_dir(), "bios",
+                               "systemd-pcrlock.json"), "w") as fh:
+            fh.write("{ not json\n")
+        rc, out, err = self.run_report()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("## TPM — WARN", self._md())
+        self.assertIn("is not valid JSON", self._md())
 
     # -- firmware-image section fixtures ----------------------------------------
 

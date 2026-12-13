@@ -329,6 +329,22 @@ recomputation (a disagreement WARNs), and every failed test is listed per
 level, as `✘ Name: result (expected …)`, linked to its `Uri`
 documentation and separated by a blank line between levels.
 
+The **TPM** section has two subsections.  **TPM properties** reads the
+`systemd-analyze identify-tpm2` dump `bios/tpm-identity.json` and requires
+a TPM 2.0 of *discrete* nature: the `manufacturer` (the TCG CAP_VID) maps,
+through the TCG TPM Vendor ID Registry, to the discrete chips (Infineon,
+Nuvoton, ST, Winbond, TI, Atmel) or the firmware TPMs (Intel PTT, Microsoft
+Pluton, AMD fTPM) — a firmware nature FAILs the section, an unknown vendor
+WARNs.  **PCR logs** checks the measurement chain against the live TPM:
+`bios/recompute_ima.txt` is `evmctl ima_measurement` replaying the IMA
+event log (`Matched per TPM bank calculated digest(s).` attests PCR 10;
+`Failed to match …` FAILs it), and `bios/systemd-pcrlock.json`
+(`systemd-pcrlock log --full --json=pretty`) must have
+`hashMatchesEventLog` true for every PCR except 10 — the runtime IMA
+register that replay does not predict.  SUCCESS when both subsections
+pass; WARN when an input is missing/unreadable; FAIL when the TPM is not a
+discrete 2.0 or any PCR mismatch appears.
+
 The **Firmware image** section splits into two subsections.  **Firmware
 dumps** lists the `dump-firmware` output (`bios/spibios_*.bin` with their
 sizes) and checks each was dumped correctly — a 0-byte dump, a dump the
