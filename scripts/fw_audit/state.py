@@ -40,6 +40,20 @@ DEFAULT_ROOT = "/srv"
 FWAUDIT_ROOT = "FWAUDIT_ROOT"
 
 
+def run_env() -> dict:
+    """Environment for collected commands: the caller's environment plus
+    ``NO_COLOR=1``.
+
+    Tools that colorize their output (``fwupdmgr security``, chipsec_main)
+    would otherwise embed ANSI escape sequences in the captured data files
+    and step logs; NO_COLOR is the de-facto standard hint to keep them
+    plain text.  Returns a copy so the caller's ``os.environ`` is untouched.
+    """
+    env = dict(os.environ)
+    env["NO_COLOR"] = "1"
+    return env
+
+
 class AuditError(Exception):
     """User-facing error: bad root, state mismatch, refused re-run, …"""
 
@@ -306,7 +320,9 @@ class State:
         would taint a structured data file with their notices, so with
         ``split_stderr=True`` the streams are captured separately: the file
         gets stdout only and stderr still lands in the step log.  Either
-        way the log records both streams.  Returns the exit code.
+        way the log records both streams.  Commands run with
+        ``NO_COLOR=1`` (:func:`run_env`) so they emit plain ASCII.
+        Returns the exit code.
         """
         self.log_dir.mkdir(parents=True, exist_ok=True)
         with (self.log_dir / (step + ".log")).open("a", encoding="utf-8",
@@ -316,7 +332,8 @@ class State:
                 proc = subprocess.run(argv, stdout=subprocess.PIPE,
                                       stderr=(subprocess.PIPE if split_stderr
                                               else subprocess.STDOUT),
-                                      text=True, errors="replace")
+                                      text=True, errors="replace",
+                                      env=run_env())
             except FileNotFoundError as exc:
                 fh.write("command not found: %s\n" % exc)
                 return 127

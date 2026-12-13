@@ -4617,6 +4617,43 @@ class StateUnitTest(unittest.TestCase):
         self.assertIn("command not found",
                       (st.log_dir / "probe.log").read_text())
 
+    def test_run_cmd_forces_no_color_and_inherits_env(self):
+        # NO_COLOR=1 is handed to the child (run_env) so colorizing tools
+        # write plain text; the parent's environment is left untouched.
+        st = self._state()
+        tag = "FWAUDIT_NO_COLOR_TAG"
+        old = os.environ.get(tag)
+        had_no_color = "NO_COLOR" in os.environ
+        os.environ[tag] = "handed-down"
+        try:
+            rc = st.run_cmd(
+                "probe",
+                ["sh", "-c",
+                 "echo \"$NO_COLOR|$%s\"" % tag],
+                to_file=st.hardware_dir / "probe-env.txt")
+        finally:
+            if old is None:
+                os.environ.pop(tag, None)
+            else:
+                os.environ[tag] = old
+        self.assertEqual(rc, 0)
+        self.assertEqual((st.hardware_dir / "probe-env.txt").read_text(),
+                         "1|handed-down\n")
+        self.assertEqual("NO_COLOR" in os.environ, had_no_color)
+
+    def test_log_version_forces_no_color(self):
+        from fw_audit.versions import log_version
+
+        st = self._state()
+        import stat
+        probe = Path(self._root) / "envprobe.sh"
+        probe.write_text('#!/bin/sh\nprintf "%s" "$NO_COLOR"\n')
+        probe.chmod(probe.stat().st_mode | stat.S_IXUSR)
+        rc = log_version(st, str(probe))
+        self.assertEqual(rc, 0)
+        path = st.logs_dir / "versions" / ("%s.txt" % probe)
+        self.assertEqual(path.read_text(), "$ %s --version\n1\n" % probe)
+
     def test_append_log_requires_host(self):
         from fw_audit.state import AuditError
 

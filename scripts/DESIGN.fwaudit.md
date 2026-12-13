@@ -961,6 +961,10 @@ and `chipsec` sections above.
 1. **Tooling**: subprocess access goes through `State.run_cmd`, which appends
    to the step log and can tee into a data file (`to_file=`) — dmidecode text
    dump uses that.  Commands missing binaries return 127 and fail the step.
+   Every command (including the `versions.py` probes) runs with `NO_COLOR=1`
+   (`State.run_env`) so colorizing tools like `fwupdmgr security` and
+   chipsec_main emit plain ASCII into data files and step logs instead of
+   ANSI escape sequences.
 2. **Manifest-based write guard**: all dumps happen before
    `save_manifest()`, so a failed init leaves no "initialized" trail.
 3. **`logs/` vs `state/`**: `logs/fwaudit.log` holds the terminal trace and

@@ -11,9 +11,11 @@ on disk cannot silently invalidate an earlier scan: the same sorted
 ``<sha256>  <relative-path>`` listing is reproducible on demand, and the
 ``tree-sha256`` line is a single hash to compare against a re-snapshot.
 
-Best-effort by design: a version probe that fails (flag not supported on an
-unusual build, missing binary) only skips that snapshot — the step's own
-collection commands are what hard-fail on a missing tool.
+Probes run with ``NO_COLOR=1`` (``State.run_env``), keeping the snapshots
+free of ANSI codes.  Best-effort by design: a version probe that fails
+(flag not supported on an unusual build, missing binary) only skips that
+snapshot — the step's own collection commands are what hard-fail on a
+missing tool.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import subprocess
 
-from .state import State
+from .state import State, run_env
 
 
 def log_version(state: State, binary: str, param: str = "--version") -> int:
@@ -36,7 +38,7 @@ def log_version(state: State, binary: str, param: str = "--version") -> int:
     try:
         proc = subprocess.run([binary, param], stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True,
-                              errors="replace")
+                              errors="replace", env=run_env())
     except FileNotFoundError:
         path.write_text("$ %s %s\ncommand not found\n" % (binary, param))
         return 127
