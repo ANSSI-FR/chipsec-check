@@ -284,8 +284,11 @@ The **Secure Boot** section shows the enrolled key databases (PK, KEK and
 db certificates from `bios/factory_keys/summary.txt`, plus a bare count of
 dbx entries — no MOK store) and the custom keys from
 `bios/custom_keys/summary.txt`, then checks the machine's Secure Boot
-state: HSI reports `UEFI secure boot: enabled` by default (`fwupd-hsi.json`,
-else the `.txt`), `bootctl` reports `Secure Boot: enabled (user)` under the
+state: under **Factory configuration** HSI reports `UEFI secure boot:
+enabled` by default (`fwupd-hsi.json`, else the `.txt`), and the OEM
+bootloaders registered in the EFI variables are listed (Title and file
+each, from `bios/bootctl.txt`'s `Boot Loaders Listed in EFI Variables:`
+section); `bootctl` reports `Secure Boot: enabled (user)` under the
 custom keys, and the largest accepted dbx-fill size (`bios/dbx-fill.txt`)
 meets the policy's mandatory `dbx_min_size` (KiB).  SUCCESS when all
 checks pass; WARN when an input (a key summary, the HSI dump, bootctl,

@@ -835,8 +835,11 @@ must read `Secure Boot: enabled (user)` — out of Setup Mode under the
 custom keys; and the largest accepted size of `bios/dbx-fill.txt` must
 meet the fwaudit policy's mandatory `dbx_min_size` (KiB; 31 in the default
 `policy/fwaudit.json` — a `check-dbx-max-size` 63/127 reject is
-fine, a 31 success meets a 31 minimum).  SUCCESS when every check passes;
-WARN when any required input (a
+fine, a 31 success meets a 31 minimum).  The **Factory configuration**
+subsection additionally lists the bootloaders the OEM left in the EFI
+variables — `bios/bootctl.txt`'s `Boot Loaders Listed in EFI Variables:`
+section, parsed into `Title` and `File` per entry.  SUCCESS when every
+check passes; WARN when any required input (a
 key summary, the HSI dump, bootctl, dbx-fill, or the policy) is missing.
 
 **`cpu`** checks virtualization, IOMMU and CPU mitigations.  The

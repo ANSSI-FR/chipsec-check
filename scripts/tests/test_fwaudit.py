@@ -2890,6 +2890,41 @@ class ReportTest(FwauditTestCase):
         self.assertIn("## Secure Boot — SUCCESS", md)
         self.assertIn("`UEFI secure boot` (fwupd-hsi.txt): `Enabled`", md)
 
+    def test_secure_boot_factory_configuration_lists_oem_bootloaders(self):
+        # The 'Factory configuration' subsection lists the boot entries of
+        # bios/bootctl.txt's 'Boot Loaders Listed in EFI Variables:' section
+        # (Title and File per bootloader the OEM left in the firmware).
+        run_cli(["init"], self._root)
+        self.secure_boot_inputs(bootctl=(
+            "# bootctl status\nSystem:\n"
+            "   Secure Boot: enabled (user)\n\n"
+            "Boot Loaders Listed in EFI Variables:\n"
+            "        Title: Windows Boot Manager\n"
+            "           ID: 0x0001\n"
+            "       Status: active, boot-order\n"
+            "    Partition: /dev/disk/by-partuuid/"
+            "99e3bece-7116-4708-a335-f7874e503a04\n"
+            "         File: \u2514\u2500/efi//EFI/Microsoft/Boot/"
+            "bootmgfw.efi\n\n"
+            "Boot Loader Entry Locations:\n"
+            "          ESP: /efi\n"))
+        self.write_attrs()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Secure Boot — SUCCESS", md)
+        self.assertIn("### Factory configuration", md)
+        self.assertNotIn("### Secure Boot (HSI)", md)
+        self.assertIn("OEM bootloaders in the EFI variables", md)
+        # the box-drawing prefix bootctl prints is stripped from the path
+        self.assertIn("**Windows Boot Manager**: "
+                      "`/efi//EFI/Microsoft/Boot/bootmgfw.efi`", md)
+        self.assertNotIn("**Windows Boot Manager**: "
+                         "`\u2514\u2500/efi//EFI/Microsoft/Boot/bootmgfw.efi`",
+                         md)
+        # the subsection's references now include bootctl.txt
+        self.assertIn("[`bootctl.txt`](<bios/bootctl.txt>)", md)
+
     def test_secure_boot_bootctl_setup_mode_fails(self):
         # Still in Setup Mode: the custom-keys switch did not take.
         run_cli(["init"], self._root)

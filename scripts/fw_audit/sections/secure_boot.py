@@ -4,6 +4,9 @@ Displays the key databases the audit booted with
 (``bios/factory_keys/summary.txt``: the PK, KEK and db certificates; the
 dbx as an entry count only, never its content) and the custom keys enrolled
 by the custom-keys pivot (``bios/custom_keys/summary.txt``, same layout).
+The factory configuration subsection also lists the bootloaders the OEM
+left registered in the EFI variables (``bios/bootctl.txt``'s ``Boot Loaders
+Listed in EFI Variables:`` section — Title and file(s) each).
 Three checks drive the status, each *FAIL*ing when it does not hold:
 
 - **Secure Boot on by default** — the ``org.fwupd.hsi.Uefi.SecureBoot``
@@ -35,6 +38,14 @@ from ..report import (FAIL, SUCCESS, WARN, Report, SectionBody,
 #: The fwupd HSI attribute id for Secure Boot (must read ``enabled``).
 _HSI_SECURE_BOOT = "org.fwupd.hsi.Uefi.SecureBoot"
 
+#: The ``bootctl status`` section listing the boot entries registered in the
+#: EFI variables (the bootloaders the OEM left in the firmware).
+_EFI_VARIABLES_HEADER = "Boot Loaders Listed in EFI Variables:"
+
+#: Box-drawing characters bootctl prefixes a boot entry's File path with
+#: (``└─``, ``├─``, ``│``, …); never part of the path itself.
+_BOX_DRAWING = "\u2500\u2502\u250c\u2510\u2514\u2518\u251c\u2524"
+
 #: ANSI SGR sequences fwupd sprinkles over its text output.
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -50,7 +61,7 @@ def secure_boot(report: Report) -> Tuple[str, SectionBody]:
     statuses: List[str] = []
 
     _factory_keys(report, lines, statuses)
-    _hsi(report, lines, statuses)
+    _factory_configuration(report, lines, statuses)
     _custom_keys(report, lines, statuses)
     _dbx(report, lines, statuses)
 
@@ -123,8 +134,9 @@ def _factory_keys(report: Report, lines: List[str],
     add_references(lines, report, ("bios", "factory_keys", "summary.txt"))
 
 
-def _hsi(report: Report, lines: List[str], statuses: List[str]) -> None:
-    lines.append("### Secure Boot (HSI)")
+def _factory_configuration(report: Report, lines: List[str],
+                           statuses: List[str]) -> None:
+    lines.append("### Factory configuration")
     lines.append("")
     ok, label = _hsi_secure_boot(report)
     if ok is None:
@@ -139,8 +151,56 @@ def _hsi(report: Report, lines: List[str], statuses: List[str]) -> None:
                      "enforced at boot." % label)
         statuses.append(FAIL)
     lines.append("")
+    bootctl = report.read("bios", "bootctl.txt")
+    entries = _efi_boot_entries(bootctl) if bootctl is not None else []
+    if entries:
+        lines.append("OEM bootloaders in the EFI variables "
+                     "(`bios/bootctl.txt`):")
+        lines.append("")
+        for title, files in entries:
+            listing = ", ".join("`%s`" % f for f in files) if files \
+                else "*(no file recorded)*"
+            lines.append("- **%s**: %s" % (title, listing))
+        lines.append("")
+    elif bootctl is not None:
+        lines.append("`bios/bootctl.txt` lists **no boot entry** in the EFI "
+                     "variables.")
+        lines.append("")
     add_references(lines, report, ("bios", "fwupd-hsi.json"),
-                   ("bios", "fwupd-hsi.txt"))
+                   ("bios", "fwupd-hsi.txt"), ("bios", "bootctl.txt"))
+
+
+def _efi_boot_entries(text: str) -> List[Tuple[str, List[str]]]:
+    """``(title, files)`` per boot entry of ``bootctl status``'s
+    'Boot Loaders Listed in EFI Variables:' section.
+
+    One entry per ``Title:`` record, each with a ``File:`` line holding the
+    bootloader path; the box-drawing prefix bootctl prints (``└─``, ``├─``,
+    …; see ``_BOX_DRAWING``) is stripped.  A record can list several files.
+    The section ends at the next unindented line (the following
+    ``Boot Loader Entry Locations:``).
+    """
+    rest = text.split(_EFI_VARIABLES_HEADER, 1)
+    if len(rest) < 2:
+        return []
+    entries: List[Tuple[str, List[str]]] = []
+    title: Optional[str] = None
+    files: List[str] = []
+    for raw in rest[1].splitlines():
+        if raw and not raw[:1].isspace():
+            break                    # next top-level section
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("Title:"):
+            if title is not None:
+                entries.append((title, files))
+            title, files = line.partition(":")[2].strip(), []
+        elif line.startswith("File:") and title is not None:
+            files.append(line.partition(":")[2].strip().lstrip(_BOX_DRAWING))
+    if title is not None:
+        entries.append((title, files))
+    return entries
 
 
 def _hsi_secure_boot(report: Report) -> Tuple[Optional[bool], str]:
