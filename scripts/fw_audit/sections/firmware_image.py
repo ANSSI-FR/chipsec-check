@@ -1,24 +1,26 @@
-"""firmware-image — FwHunt scan results for the dumped firmware images.
+"""firmware-image — firmware image dumps and the FwHunt rules they match.
 
-``analyze-firmware`` runs ``fwhunt_scan_analyzer.py scan-firmware`` over
-every non-empty ``bios/spibios_*.bin`` dump, writing one report per image
-into ``bios/fwhunt/<image>.txt`` (a ``# fwhunt_scan_analyzer.py …``
-header followed by one ``Scanner result …`` line per rule — reviewed, not
-a step failure).  The historical dump_bios loop concatenated every scan
-into a single ``bios/fwhunt.txt`` (``*** fwhunt_scan_analyzer.py … ***``
-section headers); both layouts are understood.
+Two subsections under one section heading:
 
-Every scanner line is checked for the ``triggered`` marker — the FwHunt
-rule's “… threat detected!” verdict — and the offending lines are shown
-verbatim.  A machine with no FwHunt report at all (``dump-firmware`` or
-``analyze-firmware`` never ran, or the dump did not land) WARNs, as does
-an image whose scan produced no scanner results (``ERROR check image
-path``, ``No modules were found for scanning``, …) — the dump could not
-be scanned.
+- **Firmware dumps** — lists the ``dump-firmware`` output
+  (``bios/spibios_*.bin`` with their sizes) and checks each dump was taken
+  correctly: a 0-byte dump (a failed ``dump-firmware`` run —
+  ``analyze-firmware`` skips empty dumps), a dump the scanner never analyzed
+  (no report for it in ``bios/fwhunt/``), and a scan whose report carries no
+  scanner results (``ERROR check image path``, ``No modules were found for
+  scanning``, … — the dump could not be analyzed) each WARN.
+- **Known vulnerabilities (FwHunt)** — the FwHunt verdicts on those images.
+  ``analyze-firmware`` runs ``fwhunt_scan_analyzer.py scan-firmware`` over
+  every non-empty dump, writing one report per image into
+  ``bios/fwhunt/<image>.txt`` (a ``# fwhunt_scan_analyzer.py …`` header
+  followed by one ``Scanner result …`` line per rule — reviewed, not a step
+  failure).  The historical dump_bios loop concatenated every scan into a
+  single ``bios/fwhunt.txt`` (``*** fwhunt_scan_analyzer.py … ***``
+  section headers); both layouts are understood.
 
-Status: SUCCESS when every scanned image reports no triggered rule; WARN
-when the firmware image could not be dumped or scanned; FAIL when any
-FwHunt rule triggered.
+Status: SUCCESS when every dump is non-empty and was scanned and no FwHunt
+rule triggered; WARN when a dump could not be dumped or scanned; FAIL when
+any FwHunt rule triggered.
 """
 
 from __future__ import annotations
@@ -52,75 +54,112 @@ class _Scan:
 
 
 @register(title="Firmware image",
-          description="FwHunt scans of the dumped firmware images")
+          description="firmware image dumps and the FwHunt rules they match")
 def firmware_image(report: Report) -> Tuple[str, SectionBody]:
     lines: List[str] = []
     statuses: List[str] = []
 
-    lines.append("### Firmware image scans")
+    # -- the dumps ------------------------------------------------------------
+    lines.append("### Firmware dumps")
     lines.append("")
+    dumps = _dumps(report)
     raw, source = _report_text(report)
-    if raw is None:
-        lines.append("no FwHunt report (`bios/fwhunt/*.txt` from the "
-                     "`analyze-firmware` step, or the historical "
-                     "`bios/fwhunt.txt`): the firmware image could not be "
-                     "dumped or scanned.")
-        lines.append("")
-        return WARN, lines
+    scans = _split_scans(raw) if raw is not None else []
+    scanned = {s.name for s in scans}
 
-    scans = _split_scans(raw)
-    triggered = [line for s in scans for line in s.triggered]
-    if not scans:
-        lines.append("`%s` carries no `scan-firmware` invocation; the "
-                     "firmware image could not be dumped or scanned."
-                     % source)
-        lines.append("")
-        return WARN, lines
-
-    scanned = [s for s in scans if s.results]
-    empty = [s for s in scans if not s.results]
-    total = sum(len(s.results) for s in scans)
-
-    lines.append("Analyzed %s (from %s)." % (_join_images(scans), source))
-    lines.append("")
-    for scan in scans:
-        lines.append("- `%s`: **%d** scanner result%s"
-                     % (scan.name, len(scan.results),
-                        "" if len(scan.results) == 1 else "s"))
-    lines.append("")
-
-    if triggered:
-        lines.append("**%d FwHunt rule%s triggered:**"
-                     % (len(triggered), "" if len(triggered) == 1 else "s"))
-        lines.append("")
-        lines.append("```")
-        lines.extend(triggered)
-        lines.append("```")
-        lines.append("")
-        statuses.append(FAIL)
-
-    if empty:
-        lines.append("**%d firmware image%s produced no scanner "
-                     "result%s** — it could not be dumped or scanned:"
-                     % (len(empty), "" if len(empty) == 1 else "s",
-                        "" if len(empty) == 1 else "s"))
-        lines.append("")
-        for scan in empty:
-            lines.append("- `%s`" % scan.name)
-            for note in scan.notes:
-                lines.append("  - `%s`" % note)
+    if not dumps:
+        lines.append("no firmware dumps (`bios/spibios_*.bin`, the "
+                     "`dump-firmware` step's output): the firmware image "
+                     "could not be dumped.")
         lines.append("")
         statuses.append(WARN)
-    elif not triggered and scanned:
-        lines.append("No FwHunt rule triggered across **%d** scanner "
-                     "result%s in **%d** firmware image%s."
-                     % (total, "" if total == 1 else "s",
-                        len(scanned), "" if len(scanned) == 1 else "s"))
+    else:
+        for name, size in dumps:
+            lines.append("- `%s`: **%d** bytes" % (name, size))
         lines.append("")
+
+        empty = [name for name, size in dumps if size == 0]
+        if empty:
+            lines.append("**%d empty dump%s** (0 bytes — a failed "
+                         "`dump-firmware` run; `analyze-firmware` skips "
+                         "empty dumps):"
+                         % (len(empty), "" if len(empty) == 1 else "s"))
+            lines.append("")
+            lines.extend("- `%s`" % name for name in empty)
+            lines.append("")
+            statuses.append(WARN)
+
+        unscanned = [name for name, size in dumps
+                     if size > 0 and name not in scanned]
+        if unscanned:
+            lines.append("**%d dump%s never scanned** (no `scan-firmware` "
+                         "report for it in %s):"
+                         % (len(unscanned),
+                            "" if len(unscanned) == 1 else "s", source))
+            lines.append("")
+            lines.extend("- `%s`" % name for name in unscanned)
+            lines.append("")
+            statuses.append(WARN)
+
+        no_results = [scan for scan in scans if not scan.results]
+        if no_results:
+            lines.append("**%d firmware image%s produced no scanner "
+                         "result%s** — it could not be dumped or scanned:"
+                         % (len(no_results),
+                            "" if len(no_results) == 1 else "s",
+                            "" if len(no_results) == 1 else "s"))
+            lines.append("")
+            for scan in no_results:
+                lines.append("- `%s`" % scan.name)
+                for note in scan.notes:
+                    lines.append("  - `%s`" % note)
+            lines.append("")
+            statuses.append(WARN)
+        elif not empty and not unscanned:
+            lines.append("Every firmware image was dumped non-empty and "
+                         "scanned.")
+            lines.append("")
+
+    # -- the known vulnerabilities --------------------------------------------
+    if scans:
+        lines.append("### Known vulnerabilities (FwHunt)")
+        lines.append("")
+        lines.append("Analyzed %s (from %s)." % (_join_images(scans), source))
+        lines.append("")
+        triggered = [line for s in scans for line in s.triggered]
+        if triggered:
+            lines.append("**%d FwHunt rule%s triggered:**"
+                         % (len(triggered),
+                            "" if len(triggered) == 1 else "s"))
+            lines.append("")
+            lines.append("```")
+            lines.extend(triggered)
+            lines.append("```")
+            lines.append("")
+            statuses.append(FAIL)
+        else:
+            total = sum(len(s.results) for s in scans)
+            images = [s for s in scans if s.results]
+            lines.append("No FwHunt rule triggered across **%d** scanner "
+                         "result%s in **%d** firmware image%s."
+                         % (total, "" if total == 1 else "s",
+                            len(images), "" if len(images) == 1 else "s"))
+            lines.append("")
 
     status = (FAIL if FAIL in statuses
               else WARN if WARN in statuses else SUCCESS)
     return status, lines
+
+
+def _dumps(report: Report) -> List[Tuple[str, int]]:
+    """The ``dump-firmware`` output as ``(name, size)`` pairs."""
+    out: List[Tuple[str, int]] = []
+    for path in sorted(report.path("bios").glob("spibios_*.bin")):
+        try:
+            out.append((path.name, path.stat().st_size))
+        except OSError:
+            continue
+    return out
 
 
 def _report_text(report: Report) -> Tuple[Optional[str], str]:

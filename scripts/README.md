@@ -307,15 +307,16 @@ recomputation (a disagreement WARNs), and every failed test is listed per
 level, as `✘ Name: result (expected …)`, linked to its `Uri`
 documentation and separated by a blank line between levels.
 
-The **Firmware image** section reports the FwHunt scans of the dumped
-firmware images: the per-image reports in `bios/fwhunt/*.txt` (from the
-`analyze-firmware` step) or the historical combined `bios/fwhunt.txt` each
-record one `Scanner result …` line per rule.  Any line carrying the
-`triggered` verdict fails the section, and the offending lines are
-reproduced verbatim.  It WARNs when there is no report at all (the
-firmware image could not be dumped or scanned) or when an image produced
-no scanner results (`ERROR check image path`, `No modules were found for
-scanning`, …).
+The **Firmware image** section splits into two subsections.  **Firmware
+dumps** lists the `dump-firmware` output (`bios/spibios_*.bin` with their
+sizes) and checks each was dumped correctly — a 0-byte dump, a dump the
+scanner never analyzed, and a scan with no scanner results
+(`ERROR check image path`, `No modules were found for scanning`, …) each
+WARN.  **Known vulnerabilities (FwHunt)** shows the `fwhunt_scan_analyzer.py`
+verdicts from the per-image reports in `bios/fwhunt/*.txt` (the
+`analyze-firmware` step) or the historical combined `bios/fwhunt.txt`, one
+`Scanner result …` line per rule: any line carrying the `triggered` verdict
+fails the section, and the offending lines are reproduced verbatim.
 
 The **Chipsec** section summarizes CHIPSEC's platform hardening results:
 the per-module `bios/chipsec.json` (from the `collect-chipsec` step) or the

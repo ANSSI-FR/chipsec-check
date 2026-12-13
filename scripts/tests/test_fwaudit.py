@@ -3192,13 +3192,28 @@ class ReportTest(FwauditTestCase):
                      else self.FWHUNT_TRIGGERED)
         return path
 
+    def write_dump(self, name="spibios_16MB_vX.bin", size=4096):
+        path = os.path.join(self.host_dir(), "bios", name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(b"0" * size)
+        return path
+
     def test_firmware_image_clean_success(self):
         run_cli(["init"], self._root)
+        self.write_dump()
         self.write_fwhunt_report()
         rc, out, err = self.run_report(self.fwsetup_policy())
         self.assertEqual(rc, 0, err)
         md = self._md()
         self.assertIn("## Firmware image — SUCCESS", md)
+        # the dumps subsection lists each bios/spibios_*.bin with its size
+        self.assertIn("### Firmware dumps", md)
+        self.assertIn("- `spibios_16MB_vX.bin`: **4096** bytes", md)
+        self.assertIn("Every firmware image was dumped non-empty and "
+                      "scanned.", md)
+        # the FwHunt subsection finds no known vulnerability
+        self.assertIn("### Known vulnerabilities (FwHunt)", md)
         self.assertIn("No FwHunt rule triggered across **2** scanner results",
                       md)
         self.assertNotIn("triggered and threat detected", md)
@@ -3207,6 +3222,7 @@ class ReportTest(FwauditTestCase):
         # any line carrying the "triggered" verdict fails the section, and
         # the offending line is shown verbatim in the report
         run_cli(["init"], self._root)
+        self.write_dump()
         self.write_fwhunt_report(self.FWHUNT_TRIGGERED)
         rc, out, err = self.run_report(self.fwsetup_policy())
         self.assertEqual(rc, 0, err)
@@ -3225,14 +3241,15 @@ class ReportTest(FwauditTestCase):
         self.assertEqual(rc, 0, err)
         md = self._md()
         self.assertIn("## Firmware image — WARN", md)
-        self.assertIn("could not be dumped or scanned", md)
+        self.assertIn("could not be dumped", md)
 
     def test_firmware_image_no_scan_warns(self):
         # the dump did not land: the scan only records an error
         run_cli(["init"], self._root)
+        self.write_dump()
         self.write_fwhunt_report(
             "# fwhunt_scan_analyzer.py scan-firmware -d /usr/local/lib/fwhunt "
-            "rules /srv/.../bios/spibios_*.bin\n"
+            "rules /srv/.../bios/spibios_16MB_vX.bin\n"
             "ERROR check image path\n")
         rc, out, err = self.run_report(self.fwsetup_policy())
         self.assertEqual(rc, 0, err)
@@ -3245,6 +3262,8 @@ class ReportTest(FwauditTestCase):
         # the historical bios/fwhunt.txt concatenation (*** … *** section
         # headers) is parsed like the per-image reports
         run_cli(["init"], self._root)
+        self.write_dump("spibios_16MB_vX.bin")
+        self.write_dump("spibios_64MB_vX.bin")
         self.write_fwhunt_txt(
             "*** fwhunt_scan_analyzer.py scan-firmware -d "
             "/usr/local/lib/fwhunt/rules /srv/.../bios/spibios_16MB_vX.bin ***\n"
@@ -3258,9 +3277,35 @@ class ReportTest(FwauditTestCase):
         self.assertEqual(rc, 0, err)
         md = self._md()
         self.assertIn("## Firmware image — FAIL", md)
+        self.assertIn("- `spibios_16MB_vX.bin`: **4096** bytes", md)
+        self.assertIn("- `spibios_64MB_vX.bin`: **4096** bytes", md)
         self.assertIn("spibios_16MB_vX.bin", md)
         self.assertIn("spibios_64MB_vX.bin", md)
         self.assertIn("**2** firmware images", md)
+
+    def test_firmware_image_empty_dump_warns(self):
+        # a 0-byte dump means dump-firmware failed for that image
+        run_cli(["init"], self._root)
+        self.write_dump()
+        self.write_dump("spibios_partial.bin", size=0)
+        self.write_fwhunt_report()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Firmware image — WARN", md)
+        self.assertIn("empty dump", md)
+        self.assertIn("- `spibios_partial.bin`", md)
+
+    def test_firmware_image_dump_without_report_warns(self):
+        # the dump exists but analyze-firmware produced no report for it
+        run_cli(["init"], self._root)
+        self.write_dump()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## Firmware image — WARN", md)
+        self.assertIn("never scanned", md)
+        self.assertIn("- `spibios_16MB_vX.bin`", md)
 
     # -- chipsec section fixtures ----------------------------------------------
 

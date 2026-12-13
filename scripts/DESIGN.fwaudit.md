@@ -715,7 +715,7 @@ scripts/
       secure_boot.py  enrolled keys + Secure Boot state + dbx capacity vs the policy
       cpu.py  virtualization + IOMMU (HSI check, lspci groups) + CPU mitigations
       hsi.py  recompute the fwupd HSI from fwupd-hsi.json vs hsi_level, sanity-check the text score
-      firmware_image.py  FwHunt scan results of the dumped images (bios/fwhunt/*.txt or .txt): fail on "triggered" lines
+      firmware_image.py  dumps (bios/spibios_*.bin, sizes + dumped-correctly check) + FwHunt scan results: fail on "triggered" lines
       chipsec.py  CHIPSEC hardening results (bios/chipsec.json or chipsec_v*.md): counts + fail/warn/unsupported
   tests/
     test_fwaudit.py       CLI + state machine (fake dmidecode on PATH)
@@ -866,17 +866,18 @@ security`, using each attribute's `Name` — linked to its `Uri`
 documentation when the JSON carries one, with a blank line between the
 level blocks.
 
-**`firmware-image`** restates what the FwHunt scans found in the firmware
-dumps: the per-image reports of `bios/fwhunt/*.txt` (the `analyze-firmware`
-step; historical scans came concatenated as `bios/fwhunt.txt` with
-`*** fwhunt_scan_analyzer.py … ***` section headers) are split into one
-block per image, each listing one `Scanner result …` line per rule.  Every
-line is checked for the `triggered` marker — the “threat detected!”
-verdict — and the offending lines are shown verbatim; any one of them
-FAILs the section.  A machine (or image) with no scanner result at all has
-nothing trustworthy to report: WARN, including the reason (`ERROR check
-image path` — the dump did not land — or `No modules were found for
-scanning`).
+**`firmware-image`** has two subsections.  **Firmware dumps** lists the
+`dump-firmware` output (`bios/spibios_*.bin`, size each) and checks every
+dump was taken correctly: a 0-byte dump (failed `dump-firmware` run —
+`analyze-firmware` skips empty dumps), a dump with no `scan-firmware`
+report, and a scan whose report carries no scanner results each WARN.
+**Known vulnerabilities (FwHunt)** shows the FwHunt verdicts: the per-image
+reports of `bios/fwhunt/*.txt` (the `analyze-firmware` step; historical
+scans came concatenated as `bios/fwhunt.txt` with `*** … ***` section
+headers) are split into one block per image, each listing one
+`Scanner result …` line per rule.  Every line is checked for the
+`triggered` marker — the “threat detected!” verdict — and the offending
+lines are shown verbatim; any one of them FAILs the section.
 
 **`chipsec`** summarizes the CHIPSEC hardening assessment: the per-module
 results of `bios/chipsec.json` (the `collect-chipsec` step), or the
