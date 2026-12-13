@@ -1,24 +1,52 @@
-"""collect-tpm — TPM firmware event log, PCR state and identity.
+"""collect-tpm — the TPM measurement chain: IMA log, systemd logs, identity.
 
-The raw binary boot event log the firmware measured at boot
-(``/sys/kernel/security/tpm0/binary_bios_measurements``) is copied to
-``bios/tpm_eventlog.bin``, parsed for humans (``tpm2_eventlog``) into
-``bios/tpm_eventlog.txt``, and the current PCR values (``tpm2_pcrread``)
-recorded in ``bios/tpm_pcr.txt``.
+The step archives the kernel IMA (Integrity Measurement Architecture)
+runtime evidence and systemd's view of the TPM under ``bios/``:
 
-TPM *identity* is extracted from ``tpm2_getcap properties-fixed`` into
-``bios/tpm2-info.txt``: the ``TPM2_PT_MANUFACTURER`` four-character TCG
-CAP_VID determines whether this is a discrete chip or a firmware TPM
-(Intel PTT/CSME, Microsoft Pluton, AMD fTPM) — a labelled heuristic, the
-TCG TPM Vendor ID Registry is the reference.  lshw does not enumerate the
-TPM and SMBIOS Type 43 is often absent or byte-swapped, so reading the TPM
-itself is the only reliable source.  The full ``tpm2_getcap`` output stays
-in ``logs/steps/collect-tpm.log``; the historical dump_system ``tpm2.txt``
-blob of the *entire* property listing is deliberately not retained as an
-artifact.
+- ``bios/ima_eventlog.bin`` / ``bios/ima_eventlog.txt`` — verbatim copies of
+  ``/sys/kernel/security/ima/binary_runtime_measurements`` and its
+  ``ascii_runtime_measurements`` twin (root-only on a TPM system),
+- ``bios/tpm2-measure.log`` — verbatim copy of systemd's per-boot
+  measurements (``/run/log/systemd/tpm2-measure.log``; tmpfs, so it covers
+  the current boot only),
+- ``bios/recompute_ima.txt`` — ``evmctl ima_measurement`` *replaying* the
+  IMA event log into the PCRs (this is the successor of the removed
+  ``recompute-pcr`` step: the event-log replay vs. the live TPM),
+- ``bios/systemd-pcrlock.{txt,json}`` — ``systemd-pcrlock log --full``, the
+  replay of the TPM2 boot event log into the current PCR state (systemd's
+  own ``tpm2_eventlog`` equivalent), plus
+- ``bios/tpm2-unified-cel-log.json`` — ``systemd-pcrlock cel --json=pretty``,
+  the TPM2 CEL (concrete event log) as structured JSON,
+- ``bios/tpm-identity.{txt,json}`` — ``systemd-analyze identify-tpm2``
+  (family, revision, manufacturer, firmware version, …).
 
-``$FWAUDIT_TPM_EVENTLOG`` overrides the kernel event-log path (tests; the
-default is root-only, like the rest of fwaudit).
+The *source* files are required: a missing log means no IMA/systemd
+measurement went on, which is itself a hardware/system finding, so the step
+fails on it (like the old ``$sysfs`` TPM event log check).  The collection
+*commands* are best-effort, following the "collection succeeded whenever the
+artifacts exist" rule: ``evmctl`` and ``systemd-pcrlock`` exit codes are
+recorded in the step log but a non-zero exit (e.g. a PCR replay mismatch) is
+data, not a step failure — exactly as ``recompute-pcr`` never failed on a
+mismatch.  The one exception is a missing **collection** binary
+``evmctl``/``systemd-pcrlock`` (exit 127), which is a mkosi image packaging
+bug and fails the step.  ``identify-tpm2`` is
+best-effort on top of that: the subcommand only exists on systemd ≥ 256, so
+those two probes never fail the step even on a systemd that lacks it (in
+that case the files simply record the unsupported-verb error, or are absent
+when ``systemd-analyze`` itself is missing).
+
+TPM *identity* therefore comes from ``systemd-analyze identify-tpm2``; the
+old ``tpm2-info.txt`` (``tpm2_getcap``-derived, with the discrete-vs-firmware
+nature heuristic) is deliberately not collected — it was redundant with the
+``Manufacturer``/``Vendor TPM Type`` fields here and with
+``bios/fwupd-devices.json``, and the separate ``recompute-pcr`` step went
+away with it.
+
+``$FWAUDIT_IMA_EVENTLOG``, ``$FWAUDIT_IMA_ASCII`` and
+``$FWAUDIT_TPM2_MEASURE_LOG`` override the kernel/systemd sources (tests,
+mirroring the old ``$FWAUDIT_TPM_EVENTLOG``); ``systemd-pcrlock`` lives
+under ``/usr/lib/systemd`` (not on ``PATH``), so ``$FWAUDIT_PCRLOCK``
+overrides its path (tests use a fake on ``PATH``).
 """
 
 from __future__ import annotations
@@ -33,112 +61,101 @@ from ..versions import log_version
 
 STEP = "collect-tpm"
 
-#: Kernel event log securityfs exposes; root-only on a TPM system.
-DEFAULT_EVENTLOG = "/sys/kernel/security/tpm0/binary_bios_measurements"
-FWAUDIT_TPM_EVENTLOG = "FWAUDIT_TPM_EVENTLOG"
+#: Kernel IMA runtime measurement logs (root-only when IMA is enabled).
+DEFAULT_IMA_EVENTLOG = "/sys/kernel/security/ima/binary_runtime_measurements"
+DEFAULT_IMA_ASCII = "/sys/kernel/security/ima/ascii_runtime_measurements"
+FWAUDIT_IMA_EVENTLOG = "FWAUDIT_IMA_EVENTLOG"
+FWAUDIT_IMA_ASCII = "FWAUDIT_IMA_ASCII"
 
-#: TCG CAP_VID (TPM2_PT_MANUFACTURER) -> (vendor, nature heuristic).
-#: The nature column separates discrete chips from firmware TPMs: Intel
-#: reports INTC (PTT inside CSME), Microsoft reports MSFT (Pluton), AMD
-#: reports AMD (PSP fTPM — Ryzen 6000+/7000 with Pluton report MSFT).
-#: Registry reference: TCG TPM Vendor ID Registry, "TPM Capabilities
-#: Vendor ID" (CAP_VID).
-TPM_VENDORS = {
-    "IFX": ("Infineon", "discrete TPM"),
-    "NTC": ("Nuvoton", "discrete TPM"),
-    "STM": ("STMicroelectronics", "discrete TPM"),
-    "WEC": ("Winbond", "discrete TPM"),
-    "TXN": ("Texas Instruments", "discrete TPM"),
-    "ATML": ("Atmel", "discrete TPM"),
-    "INTC": ("Intel", "firmware TPM (Intel PTT / CSME)"),
-    "MSFT": ("Microsoft", "firmware TPM (Pluton)"),
-    "AMD": ("AMD", "firmware TPM (AMD fTPM / PSP)"),
-    "QCOM": ("Qualcomm", "firmware TPM (likely)"),
-}
+#: systemd's own measurement log for the current boot (tmpfs).
+DEFAULT_TPM2_MEASURE_LOG = "/run/log/systemd/tpm2-measure.log"
+FWAUDIT_TPM2_MEASURE_LOG = "FWAUDIT_TPM2_MEASURE_LOG"
+
+#: systemd-pcrlock is an internal systemd utility under /usr/lib/systemd,
+#: not on PATH; the env override lets tests point at a fake.
+DEFAULT_PCRLOCK = "/usr/lib/systemd/systemd-pcrlock"
+FWAUDIT_PCRLOCK = "FWAUDIT_PCRLOCK"
 
 
-def tpm_nature(cap_vid: str) -> str:
-    """Human-readable nature of the TPM, from its four-char CAP_VID."""
-    if not cap_vid:
-        return "unknown"
-    entry = TPM_VENDORS.get(cap_vid)
-    if entry is None:
-        return "unknown (vendor %r)" % cap_vid
-    name, nature = entry
-    return "%s — %s" % (name, nature)
+def _pcrlock_argv() -> list:
+    """``$FWAUDIT_PCRLOCK`` > the systemd install path > ``systemd-pcrlock``
+    on PATH (tests).
+
+    The full path is kept on real systems: it is fixed by the systemd
+    version and immune to PATH differences.
+    """
+    override = os.environ.get(FWAUDIT_PCRLOCK)
+    if override:
+        return [override]
+    if os.path.exists(DEFAULT_PCRLOCK):
+        return [DEFAULT_PCRLOCK]
+    return ["systemd-pcrlock"]
 
 
-def _parse_properties(text: str) -> dict:
-    """Parse ``tpm2_getcap properties-fixed`` into {key: {raw, value}}."""
-    props = {}
-    key = None
-    for line in text.splitlines():
-        if line and line[0] not in "\t ":
-            key = line.partition(":")[0].strip()
-            props.setdefault(key, {})
-        elif key and line.strip().startswith(("raw:", "value:")):
-            name, _, value = line.strip().partition(":")
-            props[key][name] = value.strip().strip('"')
-    return props
+#: (label, default path, env override, target name) quads; every source is
+#: required.  The target keeps the collected ``basename`` in ``bios/``.
+_SOURCES = (
+    ("IMA binary event log", DEFAULT_IMA_EVENTLOG, FWAUDIT_IMA_EVENTLOG,
+     "ima_eventlog.bin"),
+    ("IMA ascii event log", DEFAULT_IMA_ASCII, FWAUDIT_IMA_ASCII,
+     "ima_eventlog.txt"),
+    ("systemd TPM2 measure log", DEFAULT_TPM2_MEASURE_LOG,
+     FWAUDIT_TPM2_MEASURE_LOG, "tpm2-measure.log"),
+)
 
 
-@register(description="collect the TPM event log, PCR values and identity")
-def collect_tpm(state: State) -> int:
-    log_version(state, "tpm2_eventlog")
-    log_version(state, "tpm2_pcrread")
-    log_version(state, "tpm2_getcap")
+def _copy_sources(state: State) -> None:
+    """Archive the required measurement sources into ``bios/``.
+
+    A missing source is a hard failure: it means the machine never produced
+    the measurement chain this step is supposed to attest.
+    """
     bios = state.bios_dir
-    eventlog = Path(os.environ.get(FWAUDIT_TPM_EVENTLOG) or DEFAULT_EVENTLOG)
-    if not eventlog.is_file():
-        raise AuditError(
-            "TPM event log %s not available; is this a TPM system?"
-            % eventlog)
-    binlog = bios / "tpm_eventlog.bin"
-    shutil.copyfile(eventlog, binlog)
-    state.append_log(STEP, "# raw event log copied from %s\n" % eventlog)
-    rc = state.run_cmd(STEP, ["tpm2_eventlog", "--eventlog-version=2",
-                              str(binlog)],
-                       to_file=bios / "tpm_eventlog.txt")
-    rc |= state.run_cmd(STEP, ["tpm2_pcrread"], to_file=bios / "tpm_pcr.txt")
-    tmp = state.state_dir / "tpm2-properties.tmp"
-    rc_getcap = state.run_cmd(STEP, ["tpm2_getcap", "properties-fixed"],
-                              to_file=tmp)
-    rc |= rc_getcap
-    if rc_getcap == 0:
-        _write_tpm_info(state, tmp)
-    else:
-        tmp.unlink(missing_ok=True)
-    return rc
+    for label, default, envname, target in _SOURCES:
+        source = Path(os.environ.get(envname) or default)
+        if not source.is_file():
+            raise AuditError(
+                "TPM measurement source %s (%s) not available; is this an "
+                "IMA-equipped, systemd-measured system? Set %s to re-point "
+                "it, or skip the collect-tpm step."
+                % (label, source, envname))
+        shutil.copyfile(source, bios / target)
+        state.append_log(STEP, "# %s copied from %s\n" % (label, source))
 
 
-def _write_tpm_info(state: State, props_tmp: Path) -> None:
-    """Extract identity fields from the getcap dump into bios/tpm2-info.txt."""
-    try:
-        props = _parse_properties(props_tmp.read_text(errors="replace"))
-    finally:
-        props_tmp.unlink(missing_ok=True)
+@register(description="archive the TPM measurement chain "
+                      "(IMA logs, systemd-pcrlock, identify-tpm2)")
+def collect_tpm(state: State) -> int:
+    log_version(state, "evmctl")
+    log_version(state, "systemd-analyze")
+    _copy_sources(state)
+    bios = state.bios_dir
+    pcrlock = _pcrlock_argv()
 
-    def value(name: str) -> str:
-        return props.get(name, {}).get("value", "")
+    # evmctl and systemd-pcrlock: a *missing binary* fails the step
+    # (packaging bug); a non-zero exit is a measurement finding, recorded in
+    # the step log but not a collection failure.
+    missing = 0
 
-    manufacturer = value("TPM2_PT_MANUFACTURER").strip()
-    vendor_string = "".join(value(k) for k in (
-        "TPM2_PT_VENDOR_STRING_1", "TPM2_PT_VENDOR_STRING_2",
-        "TPM2_PT_VENDOR_STRING_3", "TPM2_PT_VENDOR_STRING_4"))
-    fw_version = "%s %s" % (
-        props.get("TPM_PT_FIRMWARE_VERSION_1", {}).get("raw", "?"),
-        props.get("TPM_PT_FIRMWARE_VERSION_2", {}).get("raw", "?"))
-    lines = [
-        "# selected TPM properties (from tpm2_getcap properties-fixed; the",
-        "# full output is in logs/steps/collect-tpm.log)",
-        'TPM2_PT_FAMILY_INDICATOR: %s' % (value("TPM2_PT_FAMILY_INDICATOR")
-                                          or "(unknown)"),
-        "TPM2_PT_MANUFACTURER: %s" % (manufacturer or "(unknown)"),
-        "TPM2_PT_VENDOR_STRING: %s" % (vendor_string or "(none)"),
-        "TPM_PT_FIRMWARE_VERSION: %s" % fw_version,
-        "",
-        "# TPM nature, heuristic from the TCG CAP_VID (see fw_audit/steps/",
-        "# collect_tpm.py and the TCG TPM Vendor ID Registry):",
-        "nature: %s" % tpm_nature(manufacturer),
-    ]
-    (state.bios_dir / "tpm2-info.txt").write_text("\n".join(lines) + "\n")
+    def _cmd(argv, to_file) -> None:
+        nonlocal missing
+        code = state.run_cmd(STEP, argv, to_file=to_file)
+        if code == 127:
+            missing |= code
+
+    _cmd(["evmctl", "ima_measurement", str(bios / "ima_eventlog.bin")],
+         to_file=bios / "recompute_ima.txt")
+    _cmd(pcrlock + ["log", "--full"],
+         to_file=bios / "systemd-pcrlock.txt")
+    _cmd(pcrlock + ["log", "--full", "--json=pretty"],
+         to_file=bios / "systemd-pcrlock.json")
+    _cmd(pcrlock + ["cel", "--json=pretty"],
+         to_file=bios / "tpm2-unified-cel-log.json")
+
+    # systemd-analyze identify-tpm2 is best-effort: not every systemd has
+    # the subcommand (systemd ≥ 256), and the identity is supplementary.
+    state.run_cmd(STEP, ["systemd-analyze", "identify-tpm2"],
+                  to_file=bios / "tpm-identity.txt")
+    state.run_cmd(STEP, ["systemd-analyze", "identify-tpm2", "--json=pretty"],
+                  to_file=bios / "tpm-identity.json")
+    return missing

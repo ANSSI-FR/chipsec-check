@@ -65,8 +65,9 @@ writable form `restore-factory-keys` needs),
 `collect-hp-attributes`
 (HP BIOS-settings report; fails on a product-name mismatch),
 `collect-efivars` (raw mirror of the runtime EFI variables),
-`collect-tpm` (TPM event log + PCR values), `recompute-pcr` (diffs the
-event-log-replayed PCRs against the live TPM), `collect-chipsec`
+`collect-tpm` (TPM measurement chain: IMA runtime logs,
+`evmctl ima_measurement` replay, systemd's `tpm2-measure.log` and
+`systemd-pcrlock` PCR view, `identify-tpm2` identity), `collect-chipsec`
 (CHIPSEC platform security tests), `dump-firmware` (raw SPI flash image;
 Intel `spi dump`, AMD 16/64 MB physical-memory reads), `analyze-firmware`
 (FwHunt scans of those images), `collect-fwts` (manual: the Firmware Test
@@ -166,10 +167,12 @@ collected *dumps* still come from dmidecode. With:
     HpSetup.txt                             # collect-hp-attributes (HP report)
     efivars/                                # collect-efivars: raw efivarfs mirror
       <Name>-<GUID>, …                      # 4-byte LE attributes + payload
-    tpm_eventlog.bin, tpm_eventlog.txt     # collect-tpm
-    tpm_pcr.txt
-    tpm2-info.txt          # TPM identity (vendor, discrete vs firmware)
-    tpm_recompute.txt      # recompute-pcr: event-log replay vs live PCRs
+    ima_eventlog.bin, ima_eventlog.txt   # collect-tpm: IMA runtime logs
+    tpm2-measure.log    # systemd's per-boot measurements (verbatim copy)
+    recompute_ima.txt   # evmctl ima_measurement replay of the IMA log
+    systemd-pcrlock.txt, systemd-pcrlock.json   # systemd-pcrlock log --full
+    tpm2-unified-cel-log.json  # systemd-pcrlock cel --json=pretty (TPM2 CEL)
+    tpm-identity.txt, tpm-identity.json  # systemd-analyze identify-tpm2
     chipsec.json, chipsec.txt             # collect-chipsec (CHIPSEC results)
     spibios_chipsec_v<ver>.bin            # dump-firmware (Intel: spi dump)
     spibios_16MB_v<ver>.bin,              #   (AMD: physical-memory SPI windows,

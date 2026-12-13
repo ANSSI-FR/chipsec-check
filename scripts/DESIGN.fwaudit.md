@@ -10,7 +10,7 @@ record design notes as steps get added.
 
 ## 1. What exists today (scaffolding)
 
-- Twenty steps run in order in the default chain: `init` (scaffolding:
+- Nineteen steps run in order in the default chain: `init` (scaffolding:
   identity, tree, manifest), `collect-system-logs-before` (system state at
   audit start), `collect-dmi` (the raw dmidecode dumps), `collect-hardware`
   (OS-visible hardware reference: lshw/lspci/lsusb/lscpu), `collect-fwupd`
@@ -19,9 +19,10 @@ record design notes as steps get added.
   `dbx`/`db`/`KEK`/`PK` payloads as `bios/factory_keys/<key>.esl` so the
   restore step can write them back), `collect-hp-attributes` (the
   HP BIOS-settings report, when it names this host), `collect-efivars`
-  (raw mirror of the runtime EFI variables), `collect-tpm` (TPM
-  event log + PCRs + identity), `recompute-pcr` (diffs the
-  event-log-replayed PCRs against the live TPM), `collect-chipsec`
+  (raw mirror of the runtime EFI variables), `collect-tpm` (the TPM
+  measurement chain: IMA runtime logs, `evmctl` replay, systemd's
+  `tpm2-measure.log` + `systemd-pcrlock` PCR view, `identify-tpm2`
+  identity), `collect-chipsec`
   (CHIPSEC platform security tests), `dump-firmware` (raw SPI flash
   image, Intel vs AMD path), `analyze-firmware` (FwHunt scans of the
   images), `collect-fwts` (manual: Firmware Test Suite results), then the
@@ -61,8 +62,9 @@ record design notes as steps get added.
   BIOS-settings report
   (`HpSetup.txt`, when it names this host), a raw mirror of the runtime
   EFI variables under `efivars/`, the TPM
-  artifacts (`tpm_eventlog.{bin,txt}`, `tpm_pcr.txt`, `tpm2-info.txt`),
-  the `tpm_recompute.txt` PCR diff, the CHIPSEC results
+  measurement chain (`ima_eventlog.{bin,txt}` + `recompute_ima.txt`,
+  `tpm2-measure.log`, `systemd-pcrlock.{txt,json}`,
+  `tpm2-unified-cel-log.json`, `tpm-identity.{txt,json}`), the CHIPSEC results
   (`chipsec.txt`/`.json`), the raw firmware images (`spibios_*.bin`,
   `dump-firmware`) and their FwHunt analysis under `fwhunt/`
   (`analyze-firmware`), the collected fwts results
@@ -480,75 +482,57 @@ incomplete mirror.  `$FWAUDIT_EFIVARS` overrides the path (tests).
 
 ### The TPM step
 
-`collect-tpm` stores the attestation-relevant TPM data under `bios/`: the
-raw binary boot event log the firmware generated (copied verbatim from
-`/sys/kernel/security/tpm0/binary_bios_measurements`), its human-readable
-parse (`tpm2_eventlog`), and the current PCR values (`tpm2_pcrread`):
+`collect-tpm` archives the attestation-relevant TPM evidence under `bios/`,
+replacing the old firmware boot event-log dump (`/sys/kernel/security/tpm0`
++ `tpm2_eventlog`/`tpm2_pcrread`/`tpm2_getcap`) with the IMA and systemd
+views of the measurement chain:
 
 ```
-bios/tpm_eventlog.bin   (raw, root-only source)
-bios/tpm_eventlog.txt   (tpm2_eventlog --eventlog-version=2)
-bios/tpm_pcr.txt        (tpm2_pcrread)
-bios/tpm2-info.txt      (tpm2_getcap properties-fixed, selected fields)
+bios/ima_eventlog.bin        IMA runtime log (verbatim copy, root-only)
+bios/ima_eventlog.txt        IMA ascii runtime log (verbatim copy)
+bios/tpm2-measure.log        systemd's per-boot measurements (verbatim copy)
+bios/recompute_ima.txt       evmctl ima_measurement  (replays the IMA log)
+bios/systemd-pcrlock.txt     systemd-pcrlock log --full
+bios/systemd-pcrlock.json    systemd-pcrlock log --full --json=pretty
+bios/tpm2-unified-cel-log.json  systemd-pcrlock cel --json=pretty (TPM2 CEL)
+bios/tpm-identity.txt        systemd-analyze identify-tpm2
+bios/tpm-identity.json       systemd-analyze identify-tpm2 --json=pretty
 ```
 
-`$FWAUDIT_TPM_EVENTLOG` overrides the kernel event-log path (tests).
+The three *source* copies are required: a missing IMA or systemd log means
+no such measurement took place, which is itself a system finding, so the
+step fails on it (as the old TPM event log check did; `$FWAUDIT_IMA_EVENTLOG`,
+`$FWAUDIT_IMA_ASCII` and `$FWAUDIT_TPM2_MEASURE_LOG` override the paths for
+tests).
 
-**TPM identity.**  `tpm2-info.txt` records whether the TPM is a discrete
-chip or a firmware TPM, based on the four-character TCG CAP_VID
-(`TPM2_PT_MANUFACTURER`): `IFX`/`NTC`/`STM`/`WEC`/`TXN` (Infineon, Nuvoton,
-STMicro, Winbond, TI) are discrete chips; `INTC` is Intel PTT (firmware TPM
-inside CSME); `MSFT` is Microsoft Pluton; `AMD` is the AMD PSP fTPM.  The
-nature line is labelled a heuristic — the TCG TPM Vendor ID Registry is the
-reference.  The vendor strings and firmware version are recorded alongside
-as corroboration.  Neither `lshw` nor dmidecode enumerate the TPM, and
-SMBIOS Type 43 is too unreliable (absent on some boards, byte-swapped on
-others), so querying the TPM itself is the only authoritative source.
+**The PCR recompute moved into the step.**  The old `recompute-pcr` step
+(which diffed `tpm2_eventlog`'s boot-log PCR replay against `tpm2_pcrread`)
+is gone; the replay comparisons now come from the tools themselves:
+`evmctl ima_measurement` aggregates the IMA log into the PCRs, and
+`systemd-pcrlock log --full` replays the TPM2 boot event log into the
+current PCR state.  Both follow the old recompute rule — **a mismatch or
+non-zero exit is data, not a step failure**: the step records the exit code
+in `logs/steps/collect-tpm.log` and carries on (the whole point of
+collecting the evidence is that extended-outside-the-log PCRs legitimately
+differ).  The only hard failure there is a missing **collection** binary
+`evmctl`/`systemd-pcrlock` (exit 127), which is a mkosi image packaging bug.
 
-The historical `tpm2.txt` (`tpm2_getcap` properties/commands) is
-deliberately **not** collected: it is a static capability dump that was
-never acted upon, its PCR-allocation half is redundant with `tpm2_pcrread`,
-and the TPM identity/firmware version already sits structured in
-`bios/fwupd-devices.json`/`tpm2-info.txt`.  The full `tpm2_getcap` output
-remains in `logs/steps/collect-tpm.log` for forensics.  A TPM-less machine
-fails this step by design (the event log is absent), signalling a hardware
-finding rather than silently producing nothing.
+**TPM identity.**  `systemd-analyze identify-tpm2` (systemd ≥ 256) records
+the family, revision, manufacturer and firmware version in both text and
+JSON.  The old `tpm2-info.txt` — the `tpm2_getcap`-derived identity with the
+discrete-vs-firmware *nature* heuristic from the TCG CAP_VID — is
+deliberately **not** collected any more: it was redundant with the
+`Manufacturer`/`Vendor TPM Type` fields this command reports and with
+`bios/fwupd-devices.json`, and the nature heuristic was never authoritative.
+The probes are best-effort: a systemd without the subcommand (or without
+`systemd-analyze` at all) records the failure in the step log and the step
+still succeeds — when `systemd-analyze` runs, its output (including an
+unsupported-verb error message) is exactly what lands in `tpm-identity.*`.
 
-### The PCR recompute step
-
-`recompute-pcr` is the first *analysis* step (pure Python, no tools): it
-diffs the PCRs `tpm2_eventlog` recomputed by replaying the boot event log
-(the trailing ``pcrs:`` section of `tpm_eventlog.txt`) against the live
-values from `tpm_pcr.txt`, writes one line per PCR — ``empty``, ``match``
-or ``mismatch`` — to `bios/tpm_recompute.txt`, and **never fails on a
-mismatch**:
-
-```
-sha1:
-   0 match
-  10 mismatch (empty in log)  <- extended outside the boot event log (userspace)
-  11 empty
-  ...
-```
-
-- ``empty`` means *both* sides agree nothing was measured: a reset
-  (un-measured) PCR in the live TPM (all-zero digests *and* the all-ones
-  state some firmwares use for reserved PCRs, e.g. 17–22) **and** no
-  replay from the event log.  If the event log replayed a *value* into a
-  PCR that sits reset in the TPM, that is a ``mismatch`` (the boot log and
-  the TPM disagree), never ``empty``.
-- A non-empty live PCR with no replay (e.g. PCR 10, extended by the
-  userspace/systemd log) is reported as ``mismatch (empty in log)`` — still
-  a mismatch, but distinguishable from a plain ``mismatch`` where the event
-  log replayed a *different* value into the PCR.
-- Banks are handled per-file: a bank only in the live TPM yields
-  ``mismatch``/``empty`` (its recomputed values are missing); a bank only in
-  the event log is reported in the header (machines with only sha1 or only
-  sha256 defined are fine).
-- Mismatches are *expected* on PCRs extended by the userspace/systemd
-  event log (e.g. PCR 10), which `tpm2_eventlog` deliberately does not
-  replay — the report documents that so the analyst knows a ``mismatch``
-  is not necessarily a failure of the measurement chain.
+The historical `tpm2.txt` (`tpm2_getcap` properties/commands) stays
+uncollected, as before.  A TPM-less machine fails this step by design (the
+measurement sources are absent), signalling a hardware finding rather than
+silently producing nothing.
 
 ### The chipsec step
 
@@ -689,8 +673,7 @@ scripts/
       collect_factory_keys.py  mokutil listings + raw dbx/db/KEK/PK payloads (factory_keys/*.txt, *.esl)
       collect_hp_attributes.py HP BIOS-settings report (bios/HpSetup.txt)
       collect_efivars.py  raw efivarfs mirror (bios/efivars; streams, no cp)
-      collect_tpm.py       TPM event log + PCRs
-      recompute_pcr.py     diff eventlog-replayed vs live PCRs
+      collect_tpm.py       TPM measurement chain (IMA logs, systemd-pcrlock, identify-tpm2)
       collect_chipsec.py   CHIPSEC platform tests (bios/chipsec.txt/.json)
       dump_firmware.py     raw SPI flash image (bios/spibios_*.bin; Intel/AMD)
       analyze_firmware.py  FwHunt scans of the images (bios/fwhunt/)

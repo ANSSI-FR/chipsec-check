@@ -94,71 +94,62 @@ case "$1" in
 esac
 """
 
-FAKE_TPM_EVENTLOG = """#!/bin/sh
+FAKE_EVMCTL = """#!/bin/sh
 case "$1" in
-  --version) echo "tpm2_eventlog fake 5.7" ;;
-  *) cat <<'EOF'
-- EventNum: 1
-  PCRIndex: 0
-  EventType: EV_BIOS_DEBUG
-  Digests:
-  - AlgorithmId: sha1
-    Digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  EventSize: 1
-  Event:
-    String: "fake"
-pcrs:
-  sha1:
-    0  : 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-    1  : 0xdddddddddddddddddddddddddddddddddddddddd
-    5  : 0x5555555555555555555555555555555555555555
-    9  : 0x9999999999999999999999999999999999999999
-  sha256:
-    0  : 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-    9  : 0x9999999999999999999999999999999999999999999999999999999999999999
-EOF
-  ;;
+  --version) echo "evmctl fake 1.4.0" ;;
+  ima_measurement)
+    echo "ima_measurement: replaying IMA log from: $2"
+    echo "ima_pcr: 10 value 0x5566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566"
+    echo "violations: 0"
+    ;;
 esac
 """
 
-FAKE_TPM_PCRREAD = """#!/bin/sh
+FAKE_SYSTEMD_PCRLOCK = """#!/bin/sh
 case "$1" in
-  --version) echo "tpm2_pcrread fake 5.7" ;;
-  *) cat <<'EOF'
-  sha1:
-    0 : 0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-    1 : 0xBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
-    2 : 0x0000000000000000000000000000000000000000
-    3 : 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
-    5 : 0x0000000000000000000000000000000000000000
-  sha256:
-    0 : 0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-    1 : 0xCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC
-    2 : 0x0000000000000000000000000000000000000000000000000000000000000000
-EOF
-  ;;
+  log)
+    [ "$2" = "--full" ] || exit 1
+    if [ "$3" = "--json=pretty" ]; then
+      echo "{"
+      echo '  "eventlog": "replayed",'
+      echo '  "pcrs": { "sha256": { "7": "0x11aa22bb" } }'
+      echo "}"
+    else
+      echo "TPM2 boot event log: 123 events"
+      echo "PCR 7 digest: 11aa22bbccddeeff00112233445566778899"
+    fi
+    ;;
+  cel)
+    [ "$2" = "--json=pretty" ] || exit 1
+    echo "{"
+    echo '  "cel": [ { "boot": 0, "seq": 1 } ]'
+    echo "}"
+    ;;
 esac
 """
 
-FAKE_TPM_GETCAP = """#!/bin/sh
-if [ "$1" = "--version" ]; then echo "tpm2_getcap fake 5.7"; exit 0; fi
-[ "$1" = properties-fixed ] || exit 0
-echo "TPM2_PT_FAMILY_INDICATOR:"
-echo "  raw: 0x322E3000"
-echo '  value: "2.0"'
-echo "TPM2_PT_MANUFACTURER:"
-echo "  raw: 0x49465800"
-echo '  value: "IFX"'
-echo "TPM2_PT_VENDOR_STRING_1:"
-echo "  raw: 0x534C4239"
-echo '  value: "SLB9"'
-echo "TPM2_PT_VENDOR_STRING_2:"
-echo "  raw: 0x36373000"
-echo '  value: "670"'
-echo "TPM_PT_FIRMWARE_VERSION_1:"
-echo "  raw: 0x1"
-echo "TPM_PT_FIRMWARE_VERSION_2:"
-echo "  raw: 0x2"
+FAKE_SYSTEMD_ANALYZE = """#!/bin/sh
+case "$1" in
+  --version) echo "systemd-analyze fake 256" ;;
+  identify-tpm2)
+    if [ "$2" = "--json=pretty" ]; then
+      echo "{"
+      echo '  "family": "2.0",'
+      echo '  "manufacturer": "IBM",'
+      echo '  "vendor_string": "SW___TPM",'
+      echo '  "firmware_version": "8228.293.1179648"'
+      echo "}"
+    else
+      echo "Family Indicator: 2.0"
+      echo "             Level: 0"
+      echo "          Revision: 1.83"
+      echo "      Manufacturer: IBM"
+      echo "     Vendor String: SW___TPM"
+      echo "   Vendor TPM Type: 0x1"
+      echo "  Firmware Version: 8228.293.1179648"
+    fi
+    ;;
+esac
 """
 
 FAKE_MOKUTIL = """#!/bin/sh
@@ -500,15 +491,34 @@ class FwauditTestCase(unittest.TestCase):
         os.environ["FWAUDIT_DMI_SYSFS"] = cls._dmi
         cls.addClassCleanup(_pop_env, "FWAUDIT_DMI_SYSFS", cls._old_dmi)
 
-        # collect-tpm: a fake kernel event log + $FWAUDIT_TPM_EVENTLOG
-        cls._eventlog = tempfile.NamedTemporaryFile(prefix="fwaudit-tpm-",
-                                                    suffix=".log", delete=False)
-        cls._eventlog.write(b"FAKE TPM EVENTLOG BIN\n")
-        cls._eventlog.close()
-        cls.addClassCleanup(os.unlink, cls._eventlog.name)
-        cls._old_evlog = os.environ.get("FWAUDIT_TPM_EVENTLOG")
-        os.environ["FWAUDIT_TPM_EVENTLOG"] = cls._eventlog.name
-        cls.addClassCleanup(_pop_env, "FWAUDIT_TPM_EVENTLOG", cls._old_evlog)
+        # collect-tpm: fake IMA runtime measurements + systemd TPM2-measure
+        # log (each overridable), and a fake systemd-pcrlock path (the real
+        # one lives under /usr/lib/systemd, not on PATH).
+        cls._ima_eventlog = tempfile.NamedTemporaryFile(
+            prefix="fwaudit-ima-", suffix=".bin", delete=False)
+        cls._ima_eventlog.write(b"FAKE IMA BINARY EVENTLOG\n")
+        cls._ima_eventlog.close()
+        cls.addClassCleanup(os.unlink, cls._ima_eventlog.name)
+        cls._ima_ascii = tempfile.NamedTemporaryFile(
+            prefix="fwaudit-ima-", suffix=".txt", delete=False)
+        cls._ima_ascii.write(b"FAKE IMA ASCII EVENTLOG\n")
+        cls._ima_ascii.close()
+        cls.addClassCleanup(os.unlink, cls._ima_ascii.name)
+        cls._tpm2_measure = tempfile.NamedTemporaryFile(
+            prefix="fwaudit-tpm2-", suffix=".log", delete=False)
+        cls._tpm2_measure.write(b"FAKE TPM2 MEASURE LOG\n")
+        cls._tpm2_measure.close()
+        cls.addClassCleanup(os.unlink, cls._tpm2_measure.name)
+        cls._old_ima = os.environ.get("FWAUDIT_IMA_EVENTLOG")
+        os.environ["FWAUDIT_IMA_EVENTLOG"] = cls._ima_eventlog.name
+        cls.addClassCleanup(_pop_env, "FWAUDIT_IMA_EVENTLOG", cls._old_ima)
+        cls._old_ascii = os.environ.get("FWAUDIT_IMA_ASCII")
+        os.environ["FWAUDIT_IMA_ASCII"] = cls._ima_ascii.name
+        cls.addClassCleanup(_pop_env, "FWAUDIT_IMA_ASCII", cls._old_ascii)
+        cls._old_tm = os.environ.get("FWAUDIT_TPM2_MEASURE_LOG")
+        os.environ["FWAUDIT_TPM2_MEASURE_LOG"] = cls._tpm2_measure.name
+        cls.addClassCleanup(_pop_env, "FWAUDIT_TPM2_MEASURE_LOG",
+                            cls._old_tm)
 
         # init also snapshots the CPU family from /proc/cpuinfo
         cls._cpuinfo = tempfile.NamedTemporaryFile(prefix="fwaudit-cpu-",
@@ -581,9 +591,9 @@ class FwauditTestCase(unittest.TestCase):
                            ("lspci", FAKE_LSPCI),
                            ("lscpu", FAKE_LSCPU),
                            ("fwupdmgr", FAKE_FWUPDMGR),
-                           ("tpm2_eventlog", FAKE_TPM_EVENTLOG),
-                           ("tpm2_pcrread", FAKE_TPM_PCRREAD),
-                           ("tpm2_getcap", FAKE_TPM_GETCAP),
+                           ("evmctl", FAKE_EVMCTL),
+                           ("systemd-pcrlock", FAKE_SYSTEMD_PCRLOCK),
+                           ("systemd-analyze", FAKE_SYSTEMD_ANALYZE),
                            ("mokutil", FAKE_MOKUTIL),
                            ("bootctl", FAKE_BOOTCTL),
                            ("systemctl", FAKE_SYSTEMCTL),
@@ -604,6 +614,12 @@ class FwauditTestCase(unittest.TestCase):
         cls._old_path = os.environ.get("PATH", "")
         os.environ["PATH"] = cls._bindir + os.pathsep + cls._old_path
         cls.addClassCleanup(os.environ.__setitem__, "PATH", cls._old_path)
+        # systemd-pcrlock: point the step at the fake regardless of whether
+        # /usr/lib/systemd/systemd-pcrlock exists on this host.
+        cls._old_pcrlock = os.environ.get("FWAUDIT_PCRLOCK")
+        os.environ["FWAUDIT_PCRLOCK"] = os.path.join(cls._bindir,
+                                                     "systemd-pcrlock")
+        cls.addClassCleanup(_pop_env, "FWAUDIT_PCRLOCK", cls._old_pcrlock)
 
     def setUp(self):
         self._root = tempfile.mkdtemp(prefix="fwaudit-root-")
@@ -866,7 +882,7 @@ class CliEndToEndTest(FwauditTestCase):
                      "collect-hardware", "collect-fwupd",
                      "collect-factory-keys", "collect-hp-attributes",
                      "collect-efivars", "collect-tpm",
-                     "recompute-pcr", "collect-chipsec",
+                     "collect-chipsec",
                      "dump-firmware", "analyze-firmware",
                      "prepare-custom-keys-switch", "finish-custom-keys-switch",
                      "check-no-shim", "collect-custom-keys",
@@ -1053,46 +1069,41 @@ class CliEndToEndTest(FwauditTestCase):
         run_cli(["init"], self._root)
         rc, out, err = run_cli(["run"], self._root)
         self.assertEqual(rc, 0)
-        # raw binary event log preserved verbatim, then parsed + pcr dump
-        self.assertEqual(self.read_file("bios/tpm_eventlog.bin"),
-                         "FAKE TPM EVENTLOG BIN\n")
-        evlog = self.read_file("bios/tpm_eventlog.txt")
-        self.assertIn("pcrs:", evlog)
-        pcrs = self.read_file("bios/tpm_pcr.txt")
-        self.assertIn("sha1:", pcrs)
-        self.assertIn("sha256:", pcrs)
-        # the historical tpm2.txt (tpm2_getcap dumps) is not reproduced
-        self.assertFalse(os.path.exists(os.path.join(self.host_dir(), "bios", "tpm2.txt")))
-        # TPM identity, extracted from properties-fixed (IFX => Infineon dTPM)
-        info = self.read_file("bios/tpm2-info.txt")
-        self.assertIn("TPM2_PT_MANUFACTURER: IFX", info)
-        self.assertIn("TPM2_PT_VENDOR_STRING: SLB9670", info)
-        self.assertIn("TPM_PT_FIRMWARE_VERSION: 0x1 0x2", info)
-        self.assertIn("nature: Infineon — discrete TPM", info)
-        # the raw properties dump is in the step log, not kept as an artifact
-        self.assertIn("$ tpm2_getcap properties-fixed",
-                      self.read_file("logs/steps/collect-tpm.log"))
-        self.assertFalse(os.path.exists(os.path.join(
-            self.host_dir(), "state", "tpm2-properties.tmp")))
-
-    def test_recompute_pcr(self):
-        run_cli(["init"], self._root)
-        rc, out, err = run_cli(["run"], self._root)
-        self.assertEqual(rc, 0)  # mismatches never fail the step
-        report = self.read_file("bios/tpm_recompute.txt")
-        # per-PCR status lines, one per line, grouped by bank
-        self.assertEqual(
-            [ln.strip() for ln in report.splitlines()
-             if ln.strip() and ln.strip()[0].isdigit()],
-            # sha1: 0 match, 1 mismatch (BB vs DD), 2 empty, 3 empty (ones),
-            #       5 mismatch (replay defines it, live TPM is empty)
-            # sha256: 0 match, 1 mismatch (recomputed absent, empty in log),
-            #        2 empty
-            ["0 match", "1 mismatch", "2 empty", "3 empty", "5 mismatch",
-             "0 match", "1 mismatch (empty in log)", "2 empty"])
-        self.assertIn("sha1:", report)
-        self.assertIn("sha256:", report)
-        self.assertIn("recomputed", report)
+        # raw IMA + systemd measurement sources preserved verbatim
+        self.assertEqual(self.read_file("bios/ima_eventlog.bin"),
+                         "FAKE IMA BINARY EVENTLOG\n")
+        self.assertEqual(self.read_file("bios/ima_eventlog.txt"),
+                         "FAKE IMA ASCII EVENTLOG\n")
+        self.assertEqual(self.read_file("bios/tpm2-measure.log"),
+                         "FAKE TPM2 MEASURE LOG\n")
+        # evmctl replays the IMA log into the PCRs
+        recompute = self.read_file("bios/recompute_ima.txt")
+        self.assertIn("IMA log from", recompute)
+        self.assertIn("violations: 0", recompute)
+        # systemd-pcrlock: full log (text + JSON) and the CEL JSON
+        self.assertIn("TPM2 boot event log", self.read_file("bios/systemd-pcrlock.txt"))
+        self.assertEqual(json.loads(self.read_file("bios/systemd-pcrlock.json")),
+                         {"eventlog": "replayed", "pcrs": {"sha256": {"7": "0x11aa22bb"}}})
+        self.assertEqual(json.loads(self.read_file("bios/tpm2-unified-cel-log.json")),
+                         {"cel": [{"boot": 0, "seq": 1}]})
+        # TPM identity, text + JSON (replaces the old tpm2-info.txt/nature)
+        identity = self.read_file("bios/tpm-identity.txt")
+        self.assertIn("Family Indicator: 2.0", identity)
+        self.assertIn("Manufacturer: IBM", identity)
+        self.assertEqual(json.loads(self.read_file("bios/tpm-identity.json")),
+                         {"family": "2.0", "manufacturer": "IBM",
+                          "vendor_string": "SW___TPM",
+                          "firmware_version": "8228.293.1179648"})
+        # the redundant tpm2-info (tpm2_getcap + nature) is no longer produced
+        for stale in ("tpm2-info.txt", "tpm_eventlog.bin", "tpm_eventlog.txt",
+                      "tpm_pcr.txt", "tpm_recompute.txt"):
+            self.assertFalse(os.path.exists(
+                os.path.join(self.host_dir(), "bios", stale)), stale)
+        # the commands and their exit codes are in the step log
+        log = self.read_file("logs/steps/collect-tpm.log")
+        self.assertIn("$ evmctl ima_measurement", log)
+        self.assertIn("systemd-pcrlock log --full", log)
+        self.assertIn("systemd-analyze identify-tpm2", log)
 
     def test_run_collects_chipsec(self):
         run_cli(["init"], self._root)
@@ -1305,15 +1316,71 @@ class CliEndToEndTest(FwauditTestCase):
         rc, out, err = run_cli(["run", "collect-fwts"], self._root)
         self.assertEqual(rc, 127)                  # mkosi packaging bug
 
-    def test_collect_tpm_without_eventlog_fails(self):
+    def test_collect_tpm_without_sources_fails(self):
         run_cli(["init"], self._root)
-        os.environ["FWAUDIT_TPM_EVENTLOG"] = "/nonexistent/tpm/eventlog"
+        old = os.environ.get("FWAUDIT_IMA_EVENTLOG")
+        os.environ["FWAUDIT_IMA_EVENTLOG"] = "/nonexistent/ima/eventlog"
         try:
-            rc, out, err = run_cli(["run", "collect-tpm", "--force"], self._root)
+            rc, out, err = run_cli(["run", "collect-tpm", "--force"],
+                                   self._root)
         finally:
-            os.environ["FWAUDIT_TPM_EVENTLOG"] = self._eventlog.name
+            if old is None:
+                os.environ.pop("FWAUDIT_IMA_EVENTLOG", None)
+            else:
+                os.environ["FWAUDIT_IMA_EVENTLOG"] = old
         self.assertEqual(rc, 1)
-        self.assertIn("TPM event log", err)
+        self.assertIn("IMA binary event log", err)
+        self.assertIn("not available", err)
+
+    def test_collect_tpm_without_identify_tpm2_is_not_fatal(self):
+        # the identify-tpm2 subcommand does not exist on systemd < 256; the
+        # step must still succeed and simply produce no tpm-identity.* files
+        run_cli(["init"], self._root)
+        noverb = tempfile.mkdtemp(prefix="fwaudit-analyze-")
+        self.addCleanup(shutil.rmtree, noverb)
+        stale = os.path.join(noverb, "systemd-analyze")
+        with open(stale, "w") as fh:
+            fh.write("#!/bin/sh\n"
+                     "case \"$1\" in\n"
+                     "  --version) echo \"systemd-analyze fake 255\" ;;\n"
+                     "  *) echo \"Unknown command verb identify-tpm2.\"\n"
+                     "     echo \"Tip: try 'systemd-analyze help'.\"\n"
+                     "     exit 1 ;;\n"
+                     "esac\n")
+        os.chmod(stale, 0o755)
+        old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = noverb + os.pathsep + old_path
+        self.addCleanup(os.environ.__setitem__, "PATH", old_path)
+        rc, out, err = run_cli(["run", "collect-tpm", "--force"], self._root)
+        self.assertEqual(rc, 0, err)
+        host = self.host_dir()
+        # the identity files record the unsupported-verb error instead of
+        # data; the rest of the collection still happened
+        self.assertIn("Unknown command verb identify-tpm2",
+                      self.read_file("bios/tpm-identity.txt"))
+        self.assertTrue(os.path.exists(os.path.join(host, "bios",
+                                                    "ima_eventlog.bin")))
+        self.assertIn("Unknown command verb identify-tpm2",
+                      self.read_file("logs/steps/collect-tpm.log"))
+
+    def test_collect_tpm_missing_evmctl_fails(self):
+        # a missing collection binary is a packaging bug: hard fail (rc 127)
+        run_cli(["init"], self._root)
+        noevm = tempfile.mkdtemp(prefix="fwaudit-noevm-")
+        self.addCleanup(shutil.rmtree, noevm)
+        # a PATH without evmctl (the other tools resolve via FWAUDIT_PCRLOCK
+        # or this stub directory)
+        stub = os.path.join(noevm, "systemd-analyze")
+        with open(stub, "w") as fh:
+            fh.write("#!/bin/sh\nexit 0\n")
+        os.chmod(stub, 0o755)
+        old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = noevm
+        self.addCleanup(os.environ.__setitem__, "PATH", old_path)
+        rc, out, err = run_cli(["run", "collect-tpm", "--force"], self._root)
+        self.assertEqual(rc, 127, err)
+        self.assertIn("command not found", self.read_file(
+            "logs/steps/collect-tpm.log"))
 
     def test_collects_tool_versions(self):
         run_cli(["init"], self._root)
@@ -1328,9 +1395,8 @@ class CliEndToEndTest(FwauditTestCase):
             "lspci": ("--version", "lspci fake 3.15\n"),
             "lscpu": ("--version", "lscpu fake 2.41\n"),
             "fwupdmgr": ("--version", "fwupdmgr fake 2.1.9\n"),
-            "tpm2_eventlog": ("--version", "tpm2_eventlog fake 5.7\n"),
-            "tpm2_pcrread": ("--version", "tpm2_pcrread fake 5.7\n"),
-            "tpm2_getcap": ("--version", "tpm2_getcap fake 5.7\n"),
+            "evmctl": ("--version", "evmctl fake 1.4.0\n"),
+            "systemd-analyze": ("--version", "systemd-analyze fake 256\n"),
             "mokutil": ("--version", "mokutil fake 0.7.2\n"),
             "chipsec_main": ("-h", "[CHIPSEC] Version  : 2.10.0\n"
                                     "usage: chipsec_main [options]\n"),
@@ -1380,7 +1446,7 @@ class CliEndToEndTest(FwauditTestCase):
         self.assertIn("remaining: collect-dmi, collect-hardware, "
                       "collect-fwupd, collect-factory-keys, "
                       "collect-hp-attributes, collect-efivars, collect-tpm, "
-                      "recompute-pcr, collect-chipsec, dump-firmware, "
+                      "collect-chipsec, dump-firmware, "
                       "analyze-firmware, prepare-custom-keys-switch, "
                       "finish-custom-keys-switch, check-secure-boot, "
                       "check-no-shim, "
@@ -4228,96 +4294,6 @@ class HpSetupParseTest(unittest.TestCase):
 
     def test_no_product_name_returns_none(self):
         self.assertIsNone(self.from_module()(b"Network Secure Boot\tDisabled\n"))
-
-
-class TpmNatureTest(unittest.TestCase):
-    def test_nature_of_common_vendors(self):
-        from fw_audit.steps.collect_tpm import tpm_nature
-
-        self.assertIn("Infineon — discrete TPM", tpm_nature("IFX"))
-        self.assertIn("Nuvoton — discrete TPM", tpm_nature("NTC"))
-        self.assertIn("Intel — firmware TPM (Intel PTT / CSME)", tpm_nature("INTC"))
-        self.assertIn("Microsoft — firmware TPM (Pluton)", tpm_nature("MSFT"))
-        self.assertIn("AMD — firmware TPM (AMD fTPM / PSP)", tpm_nature("AMD"))
-        self.assertIn("unknown", tpm_nature("XXXX"))
-        self.assertEqual(tpm_nature(""), "unknown")
-
-
-class PcrParseTest(unittest.TestCase):
-    def test_parse_pcr_file(self):
-        from fw_audit.steps.recompute_pcr import parse_pcr_file
-
-        text = ("  sha1:\n"
-                "    0 : 0xAA11\n"
-                "    10: 0xBB22\n"
-                "  sha256:\n"
-                "    3 : 0xCC33\n")
-        self.assertEqual(parse_pcr_file(text), {
-            "sha1": {0: "aa11", 10: "bb22"},
-            "sha256": {3: "cc33"},
-        })
-
-    def test_parse_eventlog_pcrs_ignores_earlier_sections(self):
-        from fw_audit.steps.recompute_pcr import parse_eventlog_pcrs
-
-        text = ('- EventNum: 1\n'
-                '  Event:\n'
-                '    String: "pcrs: not a section either"\n'
-                'pcrs:\n'
-                '  sha1:\n'
-                '    0  : 0xdeed\n'
-                'pcrs:\n'
-                '  sha1:\n'
-                '    0  : 0xbeef\n')
-        self.assertEqual(parse_eventlog_pcrs(text), {"sha1": {0: "beef"}})
-
-    def test_empty_digests(self):
-        from fw_audit.steps.recompute_pcr import is_empty
-
-        self.assertTrue(is_empty("0" * 40))
-        self.assertTrue(is_empty("f" * 64))
-        self.assertFalse(is_empty("0" * 39 + "1"))
-        self.assertFalse(is_empty(""))
-
-    def test_pcr_status_all_four_cases(self):
-        from fw_audit.steps.recompute_pcr import pcr_status
-        from fw_audit.steps.recompute_pcr import is_empty
-
-        zero = "0" * 40
-        ones = "f" * 40
-        a = "a" * 40
-        b = "b" * 40
-        # empty in eventlog, defined in live TPM -> the distinguishable
-        # empty-in-log mismatch (extended outside the boot event log)
-        self.assertEqual(pcr_status(a, None), "mismatch (empty in log)")
-        # defined in eventlog, empty in live TPM -> mismatch, never empty
-        self.assertEqual(pcr_status(zero, a), "mismatch")
-        self.assertEqual(pcr_status(ones, a), "mismatch")
-        # both agree nothing was measured -> empty
-        self.assertEqual(pcr_status(zero, None), "empty")
-        self.assertEqual(pcr_status(ones, None), "empty")
-        # values agree / disagree
-        self.assertEqual(pcr_status(a, a), "match")
-        self.assertEqual(pcr_status(a, b), "mismatch")
-        # sanity: pcr_status and is_empty agree on what "empty" means
-        self.assertTrue(is_empty(zero))
-        self.assertTrue(is_empty(ones))
-
-    def test_recompute_requires_collect_tpm(self):
-        from fw_audit.state import AuditError
-        from fw_audit.steps.recompute_pcr import recompute_pcr
-
-        import tempfile
-        from fw_audit.state import State
-        from fw_audit.dmi import DmiInfo
-
-        root = tempfile.mkdtemp(prefix="fwaudit-pcr-unit-")
-        self.addCleanup(shutil.rmtree, root)
-        st = State(root, DmiInfo("M", "P", "V", "B", "u"))
-        st.set_host(st.get_dmi())
-        st.ensure_dirs()
-        with self.assertRaises(AuditError):
-            recompute_pcr(st)
 
 
 class StateUnitTest(unittest.TestCase):

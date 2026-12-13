@@ -25,7 +25,6 @@ from . import collect_factory_keys  # noqa: F401  (registration side effect; als
 from . import collect_hp_attributes  # noqa: F401  (registration side effect)
 from . import collect_efivars  # noqa: F401  (registration side effect)
 from . import collect_tpm  # noqa: F401  (registration side effect)
-from . import recompute_pcr  # noqa: F401  (registration side effect)
 from . import collect_chipsec  # noqa: F401  (registration side effect)
 from . import dump_firmware  # noqa: F401  (registration side effect)
 from . import analyze_firmware  # noqa: F401  (registration side effect)
