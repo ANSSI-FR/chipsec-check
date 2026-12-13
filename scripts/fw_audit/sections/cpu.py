@@ -72,14 +72,16 @@ def _virtualization(report: Report, lines: List[str],
                      "checked.")
         lines.append("")
         add_references(lines, report, ("hardware", "lscpu.json"),
-                       ("hardware", "lscpu.txt"))
+                       ("hardware", "lscpu.txt"),
+                       ("logs", "steps", "collect-hardware.log"))
         statuses.append(WARN)
         return
     lines.append("CPU virtualization (`hardware/lscpu.*`): **%s** — "
                  "hardware virtualization is available." % value)
     lines.append("")
     add_references(lines, report, ("hardware", "lscpu.json"),
-                   ("hardware", "lscpu.txt"))
+                   ("hardware", "lscpu.txt"),
+                   ("logs", "steps", "collect-hardware.log"))
 
 
 def _lscpu_field(report: Report, field: str) -> Optional[str]:
@@ -131,7 +133,9 @@ def _iommu(report: Report, lines: List[str], statuses: List[str]) -> None:
     _iommu_groups(report, lines, statuses)
     lines.append("")
     add_references(lines, report, ("bios", "fwupd-hsi.json"),
-                   ("bios", "fwupd-hsi.txt"), ("hardware", "lspci-vmm.txt"))
+                   ("bios", "fwupd-hsi.txt"), ("hardware", "lspci-vmm.txt"),
+                   ("logs", "steps", "collect-fwupd.log"),
+                   ("logs", "steps", "collect-hardware.log"))
 
 
 def _iommu_result(report: Report) -> Tuple[Optional[bool], str]:
@@ -240,7 +244,8 @@ def _mitigations(report: Report, lines: List[str],
                      "mitigations cannot be checked.")
         lines.append("")
         add_references(lines, report, ("hardware", "lscpu.json"),
-                       ("hardware", "lscpu.txt"))
+                       ("hardware", "lscpu.txt"),
+                       ("logs", "steps", "collect-hardware.log"))
         statuses.append(WARN)
         return
     lines.append("| vulnerability | status |")
@@ -262,7 +267,8 @@ def _mitigations(report: Report, lines: List[str],
         lines.append("All known vulnerabilities are mitigated.")
     lines.append("")
     add_references(lines, report, ("hardware", "lscpu.json"),
-                   ("hardware", "lscpu.txt"))
+                   ("hardware", "lscpu.txt"),
+                   ("logs", "steps", "collect-hardware.log"))
 
 
 def _vulnerabilities(report: Report) -> List[Tuple[str, str]]:

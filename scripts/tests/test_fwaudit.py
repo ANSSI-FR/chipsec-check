@@ -2376,25 +2376,34 @@ class ReportTest(FwauditTestCase):
         # comma-separated relative links, blank-separated from the content
         run_cli(["init"], self._root)
         rep = report_mod.Report(Path(self.host_dir()))
+        step_log = os.path.join(self.host_dir(), "logs", "steps",
+                                "collect-chipsec.log")
+        os.makedirs(os.path.dirname(step_log), exist_ok=True)
+        with open(step_log, "w") as fh:
+            fh.write("probe\n")
         lines = ["some evidence"]
         report_mod.add_references(lines, rep,
                                   ("state", "manifest.json"),
                                   ("bios", "chipsec.json"),       # absent
                                   rep.path("state", "manifest.json"),  # dupe
+                                  ("logs", "steps", "collect-chipsec.log"),
                                   None)
         self.assertEqual(lines[-1], "")
         self.assertIn("#### References {.unnumbered}", lines)
         self.assertIn("", lines)
-        self.assertIn("[`manifest.json`](<state/manifest.json>)", lines)
+        self.assertIn("[`manifest.json`](<state/manifest.json>)",
+                      "\n".join(lines))
+        self.assertIn("[`collect-chipsec.log`](<logs/steps/collect-chipsec.log>)",
+                      "\n".join(lines))
         # the missing file is not linked, nor the duplicate
         self.assertEqual(" ".join(lines).count("[`manifest.json`]"), 1)
-        self.assertNotIn("chipsec", "".join(lines))
+        self.assertNotIn("chipsec.json", "".join(lines))
         # the block is separated from the preceding content by a blank line
         self.assertIn("some evidence\n\n#### References {.unnumbered}",
                       "\n".join(lines))
-        # nothing at all -> the block is skipped entirely
+        # nothing at all (missing files / None) -> the block is skipped
         nothing = ["only content"]
-        report_mod.add_references(nothing, rep, ("bios", "chipsec.json"))
+        report_mod.add_references(nothing, rep, ("bios", "chipsec.json"), None)
         self.assertEqual(nothing, ["only content"])
 
     def test_broken_section_fails_that_section_not_the_report(self):

@@ -113,7 +113,8 @@ def chipsec(report: Report) -> Tuple[str, SectionBody]:
                      "`bios/chipsec_v*.md`): the CHIPSEC tests cannot be "
                      "summarized.")
         lines.append("")
-        add_references(lines, report, *_reference_files(report))
+        add_references(lines, report, *_reference_files(report),
+                       ("logs", "steps", "collect-chipsec.log"))
         return WARN, lines
 
     lines.append("Result counts (from %s):" % source)
@@ -160,7 +161,8 @@ def chipsec(report: Report) -> Tuple[str, SectionBody]:
 
     status = (FAIL if FAIL in statuses
               else WARN if WARN in statuses else SUCCESS)
-    add_references(lines, report, *_reference_files(report))
+    add_references(lines, report, *_reference_files(report),
+                   ("logs", "steps", "collect-chipsec.log"))
     return status, lines
 
 

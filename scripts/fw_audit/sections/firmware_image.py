@@ -122,7 +122,9 @@ def firmware_image(report: Report) -> Tuple[str, SectionBody]:
             lines.append("")
     add_references(lines, report,
                    *[report.path("bios", name) for name, _ in dumps],
-                   *_report_paths(report))
+                   *_report_paths(report),
+                   ("logs", "steps", "dump-firmware.log"),
+                   ("logs", "steps", "analyze-firmware.log"))
 
     # -- the known vulnerabilities --------------------------------------------
     if scans:
@@ -149,7 +151,8 @@ def firmware_image(report: Report) -> Tuple[str, SectionBody]:
                          % (total, "" if total == 1 else "s",
                             len(images), "" if len(images) == 1 else "s"))
             lines.append("")
-        add_references(lines, report, *_report_paths(report))
+        add_references(lines, report, *_report_paths(report),
+                       ("logs", "steps", "analyze-firmware.log"))
 
     status = (FAIL if FAIL in statuses
               else WARN if WARN in statuses else SUCCESS)

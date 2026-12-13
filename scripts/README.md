@@ -247,7 +247,10 @@ id as a heading attribute (`## Audited machine — INFO {#init}`,
 `#### References {.unnumbered}` block listing — as comma-separated markdown
 links, relative to the report — the audit files that subsection assessed
 (`add_references` in `fw_audit/report.py`); only files that exist are
-linked.
+linked.  When a subsection traces back to a single collection step, its
+`logs/steps/` log is linked too (e.g. the dump and analysis logs under
+`Firmware image`), so each claim can be traced to the record that produced
+it.
 Two fwaudit versions are shown: ``__version__`` in the document header is
 the fwaudit that *generated the report*; the ``init`` section shows the
 version recorded in the manifest when the audit ran (they can differ, e.g.

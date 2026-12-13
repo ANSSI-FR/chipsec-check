@@ -40,5 +40,6 @@ def init(report: Report) -> Tuple[str, SectionBody]:
         % (report.manifest.get("fwaudit") or "?"),
         "| Audit directory | `%s` |" % report.host_dir,
     ]
-    add_references(lines, report, ("state", "manifest.json"))
+    add_references(lines, report, ("state", "manifest.json"),
+                   ("logs", "steps", "init.log"))
     return INFO, lines

@@ -45,6 +45,13 @@ from ..report import FAIL, INFO, WARN, Report, SectionBody, add_references, regi
 
 REVIEW_NAME = "fwsetup-review.json"
 
+#: The fwaudit step that recorded each analyzed source (its ``logs/steps/``
+#: log is linked from the block's references).
+_STEP_BY_SOURCE = {
+    "firmware-attributes.json": "collect-fwupd",
+    "HpSetup.txt": "collect-hp-attributes",
+}
+
 #: fwsetup appends this marker to a violation line, followed by the
 #: policy-accepted values worth spelling out (obvious enable/disable
 #: booleans are dropped there itself).
@@ -203,7 +210,9 @@ def _render_analysis(a: _Analysis,
                         a.unknown_options or [], a.review, a.have_review,
                         a.unknown_count, a.freshly_written, a.review_conflict,
                         a.heading, prev=prev)
-    add_references(lines, report, a.source, a.spec, a.review)
+    step = _STEP_BY_SOURCE.get(a.source.name)
+    add_references(lines, report, a.source, a.spec, a.review,
+                   ("logs", "steps", "%s.log" % step) if step else None)
     return lines
 
 
