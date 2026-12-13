@@ -10,8 +10,8 @@ of the ``fwsetup check --policy`` flag the audit uses:
 ``fwsetup_policy`` may be a single file, a directory (fwsetup loads every
 ``*.json`` in it, non-recursively), or a comma-separated list.  Relative
 values resolve against the fwaudit policy file's own directory, so the
-checkout layout ``scripts/policy/{fwaudit.json, fwsetup/default.json}``
-works whatever the current directory is.
+checkout layout ``fw_audit/config/policy/{fwaudit.json,
+fwsetup/default.json}`` works whatever the current directory is.
 
 ``dbx_min_size`` (integer KiB) is the minimum dbx capacity the
 ``secure-boot`` report section requires and ``hsi_level`` (integer) the HSI
@@ -28,32 +28,50 @@ from typing import Optional
 
 from .state import AuditError
 
-#: ``--policy`` default, relative to the current directory.
+#: The package config directory: in a checkout this is ``fw_audit/config``
+#: (where the files live), and pip install ships that same tree, so the
+#: bundled default is a known fixed location in both cases.
+CONFIG_DIR = Path(__file__).resolve().parent / "config"
+
+#: ``--policy`` default, relative to ``CONFIG_DIR`` (the bundled copy).
 DEFAULT_POLICY = "policy/fwaudit.json"
-#: Image-installed fwaudit policy: mkosi.build.chroot copies ``scripts/policy``
-#: there, so an audit machine has a usable default without a checkout.
+#: System-level override point: ``mkosi.extra`` (or the operator) drops a
+#: policy here and it wins over the bundled copy — resolution prefers it
+#: whenever the file is present.
 INSTALLED_POLICY = "/etc/fwaudit/policy/fwaudit.json"
 #: Environment variable overriding the default (mirrors ``$FWAUDIT_ROOT``).
 POLICY_ENV = "FWAUDIT_POLICY"
 POLICY_VERSION = 1
 
 
+def default_policy_path() -> Path:
+    """The bundled ``DEFAULT_POLICY``: absolute as configured, or resolved
+    inside ``CONFIG_DIR``."""
+    default = Path(DEFAULT_POLICY)
+    if default.is_absolute():
+        return default
+    return CONFIG_DIR / default
+
+
 def resolve_policy(flag: Optional[str] = None,
                    env: Optional[dict] = None) -> Path:
-    """``--policy`` beats ``$FWAUDIT_POLICY``; then the checkout's
-    ``policy/fwaudit.json``, then the image-installed
-    ``/etc/fwaudit/policy/fwaudit.json``.  Failing every source, the
-    checkout default is returned anyway so a missing policy is reported
-    clearly rather than silently ignored."""
+    """``--policy`` beats ``$FWAUDIT_POLICY``; then ``/etc/fwaudit`` when
+    present (the system-level override ``mkosi.extra`` or the operator can
+    populate), then the bundled copy next to the package (``CONFIG_DIR``'s
+    ``policy/fwaudit.json`` — the checkout's file in a checkout, the
+    pip-shipped file in an install).  Failing every source, the bundled
+    default is returned anyway so a missing policy is reported clearly
+    rather than silently ignored."""
     env = os.environ if env is None else env
     value = flag or env.get(POLICY_ENV)
     if value:
         return Path(value).expanduser().resolve()
-    for candidate in (DEFAULT_POLICY, INSTALLED_POLICY):
-        path = Path(candidate).expanduser()
-        if path.exists():
+    default = default_policy_path()
+    for candidate in (Path(INSTALLED_POLICY), default):
+        path = candidate.expanduser()
+        if path.is_file():
             return path.resolve()
-    return Path(DEFAULT_POLICY).expanduser().resolve()
+    return default.expanduser().resolve()
 
 
 def load_policy(path: Path) -> dict:

@@ -18,8 +18,9 @@ a FAIL block with the error text — one broken section never kills the
 report.
 
 When pandoc is on PATH and a ``fwaudit-report.yaml`` default-settings file
-resolves (the checkout's, else the image-installed
-``/etc/fwaudit/fwaudit-report.yaml``), ``fwaudit report`` also renders the
+resolves (the copy bundled with the package, or an
+``/etc/fwaudit/fwaudit-report.yaml`` present there),
+``fwaudit report`` also renders the
 markdown to ``fwaudit-results.html`` next to it; without pandoc (or
 without the config) the HTML render is skipped in silence.
 
@@ -49,11 +50,14 @@ INFO = "INFO"
 STATUSES = (SUCCESS, WARN, FAIL, INFO)
 STATUS_ORDER = (FAIL, WARN, SUCCESS, INFO)
 
-#: Checkout pandoc default-settings file, resolved relative to the current
-#: directory (like ``policy.py``'s ``DEFAULT_POLICY``).
+#: The bundled pandoc default-settings file.  A bare name resolves in the
+#: package's ``config/`` directory (``fw_audit/config/fwaudit-report.yaml``
+#: in a checkout, the pip-shipped copy in an install); it may be an
+#: absolute path (tests override it).
 REPORT_PANDOC_CONFIG = "fwaudit-report.yaml"
-#: Image-installed pandoc default-settings file (mkosi.build.chroot copies it
-#: to ``/etc/fwaudit`` next to the policy).
+#: System-level override point (same role as policy.py's INSTALLED_POLICY):
+#: ``mkosi.extra`` or the operator drops a file here and it wins over the
+#: bundled copy.
 INSTALLED_PANDOC_CONFIG = "/etc/fwaudit/fwaudit-report.yaml"
 
 SECTIONS: Dict[str, "Section"] = {}
@@ -290,8 +294,9 @@ def _render_html(md: Path, note: Optional[Callable[[str], None]]) -> None:
 
     Runs ``pandoc -d <fwaudit-report.yaml> <report.md> -o <report.html>``
     when pandoc is on PATH and the default-settings file resolves (the
-    checkout's ``fwaudit-report.yaml``, else the image-installed
-    ``/etc/fwaudit/fwaudit-report.yaml``).  Otherwise it is simply skipped:
+    copy bundled with the package — ``fw_audit/config/fwaudit-report.yaml``
+    — or `/etc/fwaudit/fwaudit-report.yaml` when the `mkosi.extra` /
+    operator places one there).  Otherwise it is simply skipped:
     a machine without pandoc (or without the config) does not even warn.
     A pandoc failure is noted but never fails the report.
     """
@@ -316,10 +321,23 @@ def _render_html(md: Path, note: Optional[Callable[[str], None]]) -> None:
 
 
 def _pandoc_config_path() -> Optional[Path]:
-    """The pandoc default-settings file: the checkout's, else the installed.
-    ``None`` when neither exists (the HTML render is then skipped)."""
-    for candidate in (REPORT_PANDOC_CONFIG, INSTALLED_PANDOC_CONFIG):
-        path = Path(candidate).expanduser()
+    """The pandoc default-settings file: the system's, else the bundled.
+
+    ``INSTALLED_PANDOC_CONFIG`` (``/etc/fwaudit/fwaudit-report.yaml``)
+    wins when present — ``mkosi.extra`` or the operator places it there.
+    Otherwise the copy ships with the package:
+    ``fw_audit/config/fwaudit-report.yaml`` (the checkout's file in a
+    checkout, the pip-shipped file in an install), so the HTML render
+    fires whatever directory the CLI runs from, even without a checkout.
+    An absolute ``REPORT_PANDOC_CONFIG`` (tests) is used in place of the
+    bundled copy.  ``None`` when nothing resolves (the HTML render is then
+    skipped).
+    """
+    own = Path(REPORT_PANDOC_CONFIG)
+    if not own.is_absolute():
+        own = Path(__file__).resolve().parent / "config" / own
+    for candidate in (Path(INSTALLED_PANDOC_CONFIG), own):
+        path = candidate.expanduser()
         if path.is_file():
             return path.resolve()
     return None

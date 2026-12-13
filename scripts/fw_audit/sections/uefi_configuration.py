@@ -2,7 +2,8 @@
 
 Runs ``fwsetup check`` on every collected configuration dump against the
 fwsetup policy the fwaudit policy file points at (``--policy`` /
-``$FWAUDIT_POLICY``, default ``policy/fwaudit.json``), all under one section
+``$FWAUDIT_POLICY``, default the bundled ``policy/fwaudit.json``), all under
+one section
 heading: the fwupdmgr version first (``bios/firmware-attributes.json``, the
 ``collect-fwupd`` step), then the HP setup report (``bios/HpSetup.txt``,
 ``collect-hp-attributes``) when present.  Violation and unknown options are

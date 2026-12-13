@@ -13,11 +13,19 @@ scripts/
   uefi_vars/       # efivarfs access, ESL (de)serialization, signing
   dbx_fill/        # dbx-fill implementation
   fw_audit/        # fwaudit implementation, including fw_audit/steps/
-  policy/          # fwaudit policy (fwaudit.json) + fwsetup policies (fwsetup/)
+                   #   and the bundled config: config/fwaudit-report.yaml
+                   #   + config/policy/ (fwaudit.json + fwsetup/)
   DESIGN.md        # fwsetup design notes
   DESIGN.fwaudit.md  # fwaudit design notes
   tests/           # unittest discover -s tests
 ```
+
+The config files live **inside** the `fw_audit` package
+(`fw_audit/config/{fwaudit-report.yaml, policy/}`) and are shipped by
+`pip install`, so an installed fwaudit has its defaults at a known fixed
+location — the same one a source checkout uses.  `/etc/fwaudit` is purely
+an override point: resolution prefers it when `mkosi.extra` (or an
+operator) puts files there, and falls back to the pip-shipped copy.
 
 ## Building and installing
 
@@ -126,8 +134,8 @@ fwaudit report [DIR]      # analyze an audit directory (default: this
                           # fwaudit-results.md at its root
 fwaudit report --policy FILE
                           # fwaudit policy file (default: $FWAUDIT_POLICY,
-                          # the checkout's policy/fwaudit.json, or the
-                          # image-installed /etc/fwaudit/policy/fwaudit.json)
+                          # the bundled policy/fwaudit.json, or an
+                          # /etc/fwaudit/policy/fwaudit.json when present)
                           # — selects the fwsetup policy the UEFI
                           # configuration section checks against, and holds
                           # the mandatory dbx_min_size (KiB) the Secure
@@ -234,8 +242,9 @@ written as `fwaudit-results.md` at the root of that directory.  Unlike steps
 it keeps no incremental state: every run regenerates the whole document from
 the audit data and touches nothing but the report file (and the run's lines
 in `logs/fwaudit.log`).  When `pandoc` is on PATH and the
-`fwaudit-report.yaml` default-settings file resolves (the checkout's file,
-else the image-installed `/etc/fwaudit/fwaudit-report.yaml`), the markdown
+`fwaudit-report.yaml` default-settings file resolves (the copy bundled
+inside the package, or an `/etc/fwaudit/fwaudit-report.yaml` present
+there), the markdown
 is also rendered to `fwaudit-results.html` next to it — without pandoc (or
 without the config) the HTML render is skipped in silence, and a failing
 pandoc is noted without failing the report.  The document starts with a
@@ -266,8 +275,8 @@ single section heading — the fwupdmgr version
 report `bios/HpSetup.txt` (`collect-hp-attributes`) when present — against
 the fwsetup policy selected
 by the fwaudit policy file
-(`--policy`, default `policy/fwaudit.json` from the checkout, or the
-image-installed `/etc/fwaudit/policy/fwaudit.json`, whose `fwsetup_policy`
+(`--policy`, default the bundled `policy/fwaudit.json`, overridden by an
+`/etc/fwaudit/policy/fwaudit.json` present there, whose `fwsetup_policy`
 points at `policy/fwsetup/`).  The analyzed file and its format are named in
 the report, and violation/unknown options are sorted alphabetically in each
 source's block so the two can be compared; when the second source's
@@ -411,7 +420,7 @@ fwupdmgr get-bios-settings > bios-settings.json
 
 # Analyze against an existing policy
 fwsetup check bios-settings.json \
-    --policy policy/fwsetup/ --review review.json
+    --policy fw_audit/config/policy/fwsetup/ --review review.json
 
 # Edit review.json: move values into "accept" / "reject",
 # or set "wildcard": true to accept any value for that option.
@@ -419,22 +428,22 @@ fwsetup check bios-settings.json \
 fwsetup policy review --review review.json
 
 # Apply the reviewed decisions to the policy.
-fwsetup policy update --review review.json --policy policy/fwsetup/default.json --backup
+fwsetup policy update --review review.json --policy fw_audit/config/policy/fwsetup/default.json --backup
 
 # If the previous command shows unreviewed options, repeat the cycle or assume
 # they were left unreviewed on purpose because their value doesn't matter and
 # promote them to wildcard:
-fwsetup policy update --review review.json --policy policy/fwsetup/default.json --backup --wildcard-all
+fwsetup policy update --review review.json --policy fw_audit/config/policy/fwsetup/default.json --backup --wildcard-all
 
 # Pretty-print the policy (grouped values per option; wildcards last)
-fwsetup policy show --policy policy/fwsetup/
+fwsetup policy show --policy fw_audit/config/policy/fwsetup/
 
 # Omit wildcard-only entries, or keep them inline, respectively:
-fwsetup policy show --policy policy/fwsetup/ --show-wildcards no
-fwsetup policy show --policy policy/fwsetup/ --show-wildcards inline
+fwsetup policy show --policy fw_audit/config/policy/fwsetup/ --show-wildcards no
+fwsetup policy show --policy fw_audit/config/policy/fwsetup/ --show-wildcards inline
 
 # Also write the policy as JSON (ordered per --show-wildcards):
-fwsetup policy show --policy policy/fwsetup/ --json out.json
+fwsetup policy show --policy fw_audit/config/policy/fwsetup/ --json out.json
 ```
 
 ### Reviewing interactively
@@ -488,7 +497,7 @@ All formats reconcile to the same policy keys: HP names options with `/` (e.g.
 compatibility (`Save!Restore GPT`); the parsers canonicalize that back to `/`
 so a single policy works across sources.
 
-### Policy database (`policy/fwsetup/`)
+### Policy database (`fw_audit/config/policy/fwsetup/`)
 
 A JSON object keyed by normalized option path (the Linux `/attributes/` class
 segment is stripped, so `hp-bioscfg/attributes/Secure Boot` is keyed

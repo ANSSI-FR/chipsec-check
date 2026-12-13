@@ -653,16 +653,19 @@ reserved for data output (nothing prints there so far).
 ```
 scripts/
   fwaudit           # thin entry point -> fw_audit.cli.main()  (./fwaudit ...)
-  fwaudit-report.yaml   # pandoc default-settings for the report HTML (checkout, else /etc/fwaudit clone)
   fw_audit/
     __init__.py     __version__ (single source: <repo>/mkosi.version)
     cli.py          argparse dispatch
     dmi.py          DmiInfo, read_dmi, slug
-    policy.py       fwaudit policy (--policy / $FWAUDIT_POLICY; checkout or /etc/fwaudit/policy default)
+    policy.py       fwaudit policy (--policy / $FWAUDIT_POLICY; bundled or /etc/fwaudit/policy default)
     state.py        State, root/dir resolution, manifest, logs, run_cmd
     registry.py     Step, STEPS, register, run_step/run_pending/pending_step
     report.py       Report, SECTIONS, register, one-shot write_report
     versions.py     log_version: per-tool version snapshots (logs/versions/)
+    config/         bundled defaults (shipped by pip install; the same files
+      fwaudit-report.yaml   a checkout uses, at a known fixed location)
+      policy/fwaudit.json   fwaudit policy default (resolution prefers an
+      policy/fwsetup/       /etc/fwaudit override when present)
     steps/
       __init__.py   imports step modules in run order (registers them)
       init.py       scaffolding step (identity, tree, manifest)
@@ -732,10 +735,11 @@ review file(s) (`fwsetup-review.json`, or the per-source
 at the audit root.  When pandoc is on PATH, `write_report` also renders
 the markdown to `fwaudit-results.html` via
 `pandoc -d fwaudit-report.yaml <report>.md -o <report>.html` (best
-effort, resolved like the fwaudit policy: the checkout's
-`scripts/fwaudit-report.yaml`, else the image-installed
-`/etc/fwaudit/fwaudit-report.yaml` — mkosi.build.chroot copies it there
-next to the policy).  A machine without pandoc, or without the config
+effort: the copy bundled inside the package — `fw_audit/config/
+fwaudit-report.yaml`, the checkout's file and the pip-shipped file in one
+— so it works whatever directory the CLI runs from; an
+`/etc/fwaudit/fwaudit-report.yaml` placed there by `mkosi.extra` (or the
+operator) wins when present).  A machine without pandoc, or without the config
 file, simply skips the HTML render — no warning; a failing pandoc is
 noted without failing the report.
 
@@ -776,13 +780,15 @@ be compared — when the second source's violations (respectively unknowns)
 are a subset of the first's, its listing collapses to ``*same as above*`` /
 ``*subset of above*`` — with
 the fwsetup policy named by the fwaudit policy file
-(`--policy`/`$FWAUDIT_POLICY`; resolution: the checkout's
-`policy/fwaudit.json`, then the image-installed
-`/etc/fwaudit/policy/fwaudit.json` — mkosi.build.chroot copies
-`scripts/policy` there — then the checkout default as a clear error; its
+(`--policy`/`$FWAUDIT_POLICY`; resolution: an
+`/etc/fwaudit/policy/fwaudit.json` when present — the override point
+`mkosi.extra` (or the operator) can populate — then
+the bundled `policy/fwaudit.json` next to the package, the file a checkout
+and a pip install both carry, then that same bundled default as a clear
+error; its
 `fwsetup_policy` value, e.g. `fwsetup/`, resolves relative to that file, so
-the checkout layout `policy/{fwaudit.json, fwsetup/default.json}` works
-from any directory).  Each source block renders a count table, the policy
+the bundled layout `fw_audit/config/policy/{fwaudit.json,
+fwsetup/default.json}` works from any directory).  Each source block renders a count table, the policy
 **violations**, the options the policy does not cover yet (with their
 values), and its own copy-pastable `fwsetup policy review`/`update`
 workflow (each source has its own review file to merge).
@@ -821,7 +827,7 @@ PK and `bios/bootctl.txt` (recorded by `check-no-shim` after the pivot)
 must read `Secure Boot: enabled (user)` — out of Setup Mode under the
 custom keys; and the largest accepted size of `bios/dbx-fill.txt` must
 meet the fwaudit policy's mandatory `dbx_min_size` (KiB; 31 in the default
-`policy/fwaudit.json` — a `check-dbx-max-size` 63/127 reject is
+`fw_audit/config/policy/fwaudit.json` — a `check-dbx-max-size` 63/127 reject is
 fine, a 31 success meets a 31 minimum).  The **Factory configuration**
 subsection additionally lists the bootloaders the OEM left in the EFI
 variables — `bios/bootctl.txt`'s `Boot Loaders Listed in EFI Variables:`
@@ -851,7 +857,7 @@ SUCCESS when every check passes; missing inputs WARN.
 present and every mismatch drops it to `min(score, level - 1)` (a HSI-3
 failure caps the score at 2, exactly as `fwupdmgr security` scales).  The
 score must be at least the fwaudit policy's mandatory `hsi_level` (3 in
-the default `policy/fwaudit.json`); below it the section FAILs.  The
+the default `fw_audit/config/policy/fwaudit.json`); below it the section FAILs.  The
 `HSI:2!` score line of
 `bios/fwupd-hsi.txt` (ANSI codes stripped, trailing `!` ignored) is
 cross-checked against the recomputation — a disagreement WARNs.  The

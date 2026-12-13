@@ -25,8 +25,9 @@ it.  Per-step output is appended to ``logs/steps/<step>.log`` and collected
 files land under the host directory (``hardware/``, ``bios/``, …).
 
 The report analyzes the UEFI configuration against the fwsetup policy named
-by the fwaudit policy file: ``--policy`` (``$FWAUDIT_POLICY``), default
-``policy/fwaudit.json``.
+by the fwaudit policy file: ``--policy`` (``$FWAUDIT_POLICY``), default the
+bundled ``policy/fwaudit.json`` (next to the package; ``/etc/fwaudit`` in
+the image overrides it).
 """
 
 from __future__ import annotations
@@ -316,7 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
                              "machine's audit under the output root)")
     report.add_argument("--policy", metavar="FILE", default=None,
                         help="fwaudit policy file (default: $%s, the "
-                             "checkout's %s, or the image's %s)"
+                             "bundled %s, or the image's %s)"
                              % (POLICY_ENV, DEFAULT_POLICY, INSTALLED_POLICY))
     report.set_defaults(func=cmd_report)
 

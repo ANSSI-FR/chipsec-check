@@ -3627,11 +3627,28 @@ class ReportTest(FwauditTestCase):
                                              "fwaudit-results.md"),
                                 "-o", html])
 
-    def test_report_pandoc_prefers_checkout_config(self):
-        # both a checkout-style and an installed-style file existing is not
-        # the interesting case; resolution is checkout first, like --policy
+    def test_report_pandoc_resolves_bundled_config_outside_cwd(self):
+        # the bundled fwaudit-report.yaml resolves inside the fw_audit
+        # package (fw_audit/config), not against the current directory:
+        # running 'fwaudit report' from the repo root renders the HTML just
+        # like from scripts/ (this is the quirk that made pandoc silently
+        # skip).
         run_cli(["init"], self._root)
-        config = self.use_report_config()
+        old = os.getcwd()
+        os.chdir(self._root)                     # no fwaudit-report.yaml here
+        self.addCleanup(os.chdir, old)
+        self.pandoc_args()
+        rc, out, err = self.run_report(self.fwsetup_policy())
+        self.assertEqual(rc, 0, err)
+        self.assertIn("report: pandoc: wrote", err)
+        self.assertTrue(os.path.exists(os.path.join(
+            self.host_dir(), "fwaudit-results.html")))
+
+    def test_report_pandoc_prefers_installed_config(self):
+        # an /etc-style installed file present next to the bundled copy is
+        # the interesting case: the system copy wins, so mkosi.extra can
+        # override the bundled default
+        run_cli(["init"], self._root)
         d = os.path.join(self._root, "installed")
         os.makedirs(d, exist_ok=True)
         installed = os.path.join(d, "fwaudit-report.yaml")
@@ -3646,7 +3663,7 @@ class ReportTest(FwauditTestCase):
         self.assertEqual(rc, 0, err)
         with open(args) as fh:
             argv = fh.read().splitlines()
-        self.assertIn(config, argv)
+        self.assertIn(installed, argv)
 
     def test_report_pandoc_uses_installed_config(self):
         run_cli(["init"], self._root)
@@ -3722,15 +3739,17 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(str(resolve_policy(None, env)), "/env/policy.json")
         self.assertTrue(str(resolve_policy(None, {})).endswith("policy/fwaudit.json"))
 
-    def test_resolve_policy_prefers_checkout_then_installed(self):
-        # with no flag/env, the checkout default wins when present, otherwise
-        # the fallback INSTALLED_POLICY (the mkosi-installed image default).
+    def test_resolve_policy_prefers_system_then_bundled(self):
+        # no flag/env: the /etc-style INSTALLED_POLICY (mkosi.extra can
+        # override it there) wins when present, otherwise the bundled
+        # default (the checkout copy in a checkout, the pip-shipped copy
+        # in an install).
         import fw_audit.policy as policy_mod
         d = tempfile.mkdtemp(prefix="fwaudit-policy-")
         self.addCleanup(shutil.rmtree, d)
-        checkout = os.path.join(d, "checkout", "fwaudit.json")
+        bundled = os.path.join(d, "bundled", "fwaudit.json")
         installed = os.path.join(d, "installed", "fwaudit.json")
-        for path in (checkout, installed):
+        for path in (bundled, installed):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as fh:
                 fh.write("{}")
@@ -3739,13 +3758,13 @@ class PolicyTest(unittest.TestCase):
         def restore():
             policy_mod.DEFAULT_POLICY, policy_mod.INSTALLED_POLICY = old
         self.addCleanup(restore)
-        policy_mod.DEFAULT_POLICY = checkout
+        policy_mod.DEFAULT_POLICY = bundled
         policy_mod.INSTALLED_POLICY = installed
         self.assertEqual(str(policy_mod.resolve_policy(None, {})),
-                         str(Path(checkout).resolve()))
-        policy_mod.DEFAULT_POLICY = os.path.join(d, "missing", "fwaudit.json")
-        self.assertEqual(str(policy_mod.resolve_policy(None, {})),
                          str(Path(installed).resolve()))
+        policy_mod.INSTALLED_POLICY = os.path.join(d, "missing", "fwaudit.json")
+        self.assertEqual(str(policy_mod.resolve_policy(None, {})),
+                         str(Path(bundled).resolve()))
 
     def test_fwsetup_policy_path_resolves_against_policy_file(self):
         from fw_audit.policy import fwsetup_policy_path, load_policy

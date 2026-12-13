@@ -29,3 +29,13 @@ version = {attr = "fw_audit.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["uefi_policy*", "uefi_vars*", "dbx_fill*", "fw_audit*"]
+
+# Bundle fwaudit's configuration so a plain `pip install` ships the defaults
+# to a known fixed location (fw_audit/config/): the fwaudit policy tree and
+# the pandoc default-settings file the report HTML render uses.
+[tool.setuptools.package-data]
+fw_audit = [
+    "config/fwaudit-report.yaml",
+    "config/policy/*.json",
+    "config/policy/fwsetup/*.json",
+]

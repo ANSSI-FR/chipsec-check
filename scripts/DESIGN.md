@@ -194,7 +194,7 @@ so a reviewer edits it just like the policy file:
 
 ### Policy update command
 
-`policy update --review review.json --policy policy/fwsetup/default.json`:
+`policy update --review review.json --policy fw_audit/config/policy/fwsetup/default.json`:
 
 - Applies each option's final `accept`/`reject` lists (or `wildcard`) to the
   policy. The reviewed lists **replace** any prior policy entry — they do not
@@ -304,10 +304,12 @@ scripts/
     review_ui.py      # curses front-end for review.py
     cli.py            # argparse dispatch
   fwsetup             # thin entry point -> uefi_policy.cli.main()
-  policy/
-    fwaudit.json        # fwaudit policy: fwsetup_policy -> 'fwsetup/', dbx_min_size, hsi_level
-    fwsetup/
-      default.json      # empty base fwsetup policy database
+  fw_audit/config/
+    fwaudit-report.yaml  # pandoc default-settings for the report HTML
+    policy/
+      fwaudit.json      # fwaudit policy: fwsetup_policy -> 'fwsetup/', dbx_min_size, hsi_level
+      fwsetup/
+        default.json    # empty base fwsetup policy database
   tests/
     test_*.py
     data/…            # parser fixtures
