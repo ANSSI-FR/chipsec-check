@@ -6,5 +6,5 @@ report header.  Unlike steps, sections are never run incrementally:
 ``fwaudit report`` runs the whole package in one shot.
 """
 
-from . import (init, uefi_configuration, secure_boot, cpu, hsi, tpm,  # noqa: F401  (registration side effect)
-               firmware_image, chipsec)
+from . import (init, cpu, tpm, hsi, secure_boot,   # noqa: F401  (registration side effect)
+               firmware_image, chipsec, uefi_configuration)
