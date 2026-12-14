@@ -16,6 +16,11 @@ single analysis.  Presents policy
 options each source's dump does not cover yet, plus a copy-pastable review
 workflow (``fwsetup policy review`` / ``policy update``).
 
+``fwsetup`` is looked up on PATH first, then — necessarily colocated: same
+``scripts/`` checkout, or both console scripts pip-installed into the same
+``bin/`` — next to the currently running ``fwaudit`` (``sys.argv[0]``), so
+the report works without putting the checkout on PATH.
+
 Status: INFO when every dump fully conforms, WARN when unknown options need
 review or a required input (dump, policy, ``fwsetup`` binary) is missing,
 FAIL when the policy is violated or ``fwsetup check`` itself fails.
@@ -35,8 +40,10 @@ file(s) after merging so they are regenerated fresh.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -57,6 +64,27 @@ _STEP_BY_SOURCE = {
 #: policy-accepted values worth spelling out (obvious enable/disable
 #: booleans are dropped there itself).
 _ACCEPTABLE_MARKER = " [acceptable: "
+
+
+def find_fwsetup(argv0: Optional[str] = None) -> Optional[Path]:
+    """The ``fwsetup`` executable: on PATH, else next to the running fwaudit.
+
+    fwsetup and fwaudit are necessarily colocated — the same ``scripts/``
+    checkout, or both console scripts pip-installed into the same ``bin/`` —
+    so when ``fwsetup`` is not on PATH (e.g. ``scripts/`` is not added to
+    it) the section falls back to the directory of the currently running
+    ``fwaudit`` (``sys.argv[0]``).  ``None`` when neither resolves; the
+    ``argv0`` parameter lets tests choose the running fwaudit's path.
+    """
+    found = shutil.which("fwsetup")
+    if found is not None:
+        return Path(found)
+    here = Path(sys.argv[0] if argv0 is None else argv0) \
+        .expanduser().resolve().parent
+    candidate = here / "fwsetup"
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return candidate
+    return None
 
 
 @dataclass
@@ -112,9 +140,11 @@ def uefi_configuration(report: Report) -> Tuple[str, SectionBody]:
             "fwsetup policy not found: `%s` (from %r in %s)."
             % (spec, policy_data["fwsetup_policy"], report.policy),
         ]
-    if shutil.which("fwsetup") is None:
+    fwsetup_path = find_fwsetup()
+    if fwsetup_path is None:
         return WARN, [
-            "fwsetup is not on PATH; install the chipsec-check scripts.",
+            "fwsetup is not on PATH (and none is next to the running "
+            "fwaudit); install the chipsec-check scripts.",
         ]
 
     multi = len(sources) > 1
@@ -122,7 +152,7 @@ def uefi_configuration(report: Report) -> Tuple[str, SectionBody]:
     for source, fmt, label in sources:
         review = report.host_dir / (REVIEW_NAME if not multi
                                     else "fwsetup-review-%s.json" % label)
-        analyses.append(_check_source(source, fmt, spec, review,
+        analyses.append(_check_source(source, fmt, spec, review, fwsetup_path,
                                       heading=source.name if multi else None))
     blocks = [_render_analysis(a, analyses[i - 1] if i and multi else None,
                                report)
@@ -131,7 +161,7 @@ def uefi_configuration(report: Report) -> Tuple[str, SectionBody]:
 
 
 def _check_source(source: Path, fmt: str, spec: Path, review: Path,
-                  heading: Optional[str]) -> _Analysis:
+                  fwsetup: Path, heading: Optional[str]) -> _Analysis:
     """Run ``fwsetup check`` for one dump.
 
     ``review`` is the editable review file for this source.  fwsetup always
@@ -144,7 +174,7 @@ def _check_source(source: Path, fmt: str, spec: Path, review: Path,
     have_review = review.is_file()
     tmp = review.with_name(review.name + ".tmp")
     _remove(tmp)
-    argv = ["fwsetup", "check", str(source), "--format", fmt,
+    argv = [str(fwsetup), "check", str(source), "--format", fmt,
             "--policy", str(spec), "--review", str(tmp)]
     try:
         proc = subprocess.run(argv, stdout=subprocess.PIPE,

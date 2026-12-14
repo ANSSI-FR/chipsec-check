@@ -277,7 +277,11 @@ the fwsetup policy selected
 by the fwaudit policy file
 (`--policy`, default the bundled `policy/fwaudit.json`, overridden by an
 `/etc/fwaudit/policy/fwaudit.json` present there, whose `fwsetup_policy`
-points at `policy/fwsetup/`).  The analyzed file and its format are named in
+points at `policy/fwsetup/`).  The `fwsetup` binary is looked up on `PATH`
+first, then next to the running `fwaudit` (`sys.argv[0]`'s directory) —
+the two are colocated in the `scripts/` checkout and in a pip install's
+`bin/` — so `./fwaudit …` works without adding the checkout to `PATH`.
+The analyzed file and its format are named in
 the report, and violation/unknown options are sorted alphabetically in each
 source's block so the two can be compared; when the second source's
 violations (or unknowns) are covered by the first's, its listing collapses

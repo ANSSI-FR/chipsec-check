@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -2895,10 +2896,53 @@ class ReportTest(FwauditTestCase):
         old = os.environ.get("PATH", "")
         os.environ["PATH"] = nopath
         self.addCleanup(os.environ.__setitem__, "PATH", old)
+        # …and no sibling next to the running fwaudit either (in-process,
+        # sys.argv[0] would otherwise resolve to this checkout's scripts/
+        # dir, where the real fwsetup lives): point it at an empty dir.
+        bare = tempfile.mkdtemp(prefix="fwaudit-bare-")
+        self.addCleanup(shutil.rmtree, bare)
+        old_argv = list(sys.argv)
+        sys.argv = [os.path.join(bare, "fwaudit")]
+        self.addCleanup(setattr, sys, "argv", old_argv)
         rc, out, err = self.run_report(self.fwsetup_policy(),
                                        host=self.host_dir())
         self.assertEqual(rc, 0, err)
         self.assertIn("fwsetup is not on PATH", self._md())
+
+    def test_uefi_config_uses_colocated_fwsetup(self):
+        # fwsetup missing on PATH but present next to the running fwaudit
+        # (the scripts/ checkout without scripts on PATH): the section runs
+        # ``fwsetup check`` against that sibling binary instead of warning.
+        run_cli(["init"], self._root)
+        self.write_attrs()
+        sibling = tempfile.mkdtemp(prefix="fwaudit-colocated-")
+        self.addCleanup(shutil.rmtree, sibling)
+        fake = os.path.join(sibling, "fwsetup")
+        with open(fake, "w") as fh:
+            fh.write(FAKE_FWSETUP)
+        os.chmod(fake, os.stat(fake).st_mode | stat.S_IXUSR)
+        nopath = tempfile.mkdtemp(prefix="fwaudit-nofwsetup-")
+        self.addCleanup(shutil.rmtree, nopath)
+        old = os.environ.get("PATH", "")
+        os.environ["PATH"] = nopath
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        args = self.fwsetup_args()
+        self.fake_env("FAKE_FWSETUP_OK", "23")
+        old_argv = list(sys.argv)
+        sys.argv = [os.path.join(sibling, "fwaudit")]
+        self.addCleanup(setattr, sys, "argv", old_argv)
+        rc, out, err = self.run_report(self.fwsetup_policy(),
+                                       host=self.host_dir())
+        self.assertEqual(rc, 0, err)
+        md = self._md()
+        self.assertIn("## UEFI configuration — INFO", md)
+        self.assertNotIn("fwsetup is not on PATH", md)
+        self.assertIn("| OK | 23 |", md)  # the sibling binary's output
+        argv = self.read_fwsetup_args(args)
+        self.assertEqual(argv[0], "# check")          # the check did run…
+        self.assertEqual(argv[1], "check")            # …with the subcommand…
+        self.assertEqual(Path(argv[2]).name,          # …on the collected dump
+                         "firmware-attributes.json")
 
     def test_uefi_config_fwsetup_error_is_fail(self):
         run_cli(["init"], self._root)
@@ -4077,6 +4121,62 @@ class PolicyTest(unittest.TestCase):
         for bad in ("3", 2.5, 0, -1, True, "x"):
             with self.assertRaises(AuditError):
                 hsi_level({"hsi_level": bad})
+
+
+class FindFwsetupTest(unittest.TestCase):
+    """``find_fwsetup``: PATH first, then colocated with the running fwaudit."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="fwaudit-fwsetup-")
+        self.addCleanup(shutil.rmtree, self.d)
+        self.old_path = os.environ.get("PATH", "")
+        self.addCleanup(os.environ.__setitem__, "PATH", self.old_path)
+
+    def _script(self, name, where):
+        path = os.path.join(where, name)
+        with open(path, "w") as fh:
+            fh.write("#!/bin/sh\nexit 0\n")
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+        return path
+
+    def test_prefers_path(self):
+        # fwsetup found on PATH wins even when a sibling exists next to the
+        # (fake) running fwaudit.
+        from fw_audit.sections.uefi_configuration import find_fwsetup
+
+        onpath = tempfile.mkdtemp(prefix="fwaudit-onpath-")
+        self.addCleanup(shutil.rmtree, onpath)
+        self._script("fwsetup", onpath)
+        os.environ["PATH"] = onpath
+        sibling = os.path.join(self.d, "bin")
+        os.makedirs(sibling)
+        self._script("fwsetup", sibling)
+        found = find_fwsetup(argv0=os.path.join(sibling, "fwaudit"))
+        self.assertEqual(str(Path(found).resolve()),
+                         str(Path(onpath, "fwsetup").resolve()))
+
+    def test_falls_back_to_running_fwaudit_sibling(self):
+        # fwsetup missing on PATH: the sibling of the running fwaudit is used.
+        from fw_audit.sections.uefi_configuration import find_fwsetup
+
+        nopath = tempfile.mkdtemp(prefix="fwaudit-nopath-")
+        self.addCleanup(shutil.rmtree, nopath)
+        os.environ["PATH"] = nopath
+        sibling = os.path.join(self.d, "bin")
+        os.makedirs(sibling)
+        self._script("fwsetup", sibling)
+        found = find_fwsetup(argv0=os.path.join(sibling, "fwaudit"))
+        self.assertEqual(str(found), os.path.join(sibling, "fwsetup"))
+
+    def test_nowhere_returns_none(self):
+        from fw_audit.sections.uefi_configuration import find_fwsetup
+
+        nopath = tempfile.mkdtemp(prefix="fwaudit-nopath-")
+        self.addCleanup(shutil.rmtree, nopath)
+        os.environ["PATH"] = nopath
+        empty = os.path.join(self.d, "bin")
+        os.makedirs(empty)
+        self.assertIsNone(find_fwsetup(argv0=os.path.join(empty, "fwaudit")))
 
 
 class FactoryKeysTest(FwauditTestCase):

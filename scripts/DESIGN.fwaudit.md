@@ -790,7 +790,12 @@ and a pip install both carry, then that same bundled default as a clear
 error; its
 `fwsetup_policy` value, e.g. `fwsetup/`, resolves relative to that file, so
 the bundled layout `fw_audit/config/policy/{fwaudit.json,
-fwsetup/default.json}` works from any directory).  Each source block renders a count table, the policy
+fwsetup/default.json}` works from any directory).  The `fwsetup` binary is
+looked up on PATH first, then — the two are necessarily colocated: same
+`scripts/` checkout, or both console scripts pip-installed into the same
+`bin/` — next to the currently running `fwaudit` (its `sys.argv[0]`), so a
+checkout invoked as `./fwaudit` works without adding `scripts/` to PATH.
+Each source block renders a count table, the policy
 **violations**, the options the policy does not cover yet (with their
 values), and its own copy-pastable `fwsetup policy review`/`update`
 workflow (each source has its own review file to merge).
